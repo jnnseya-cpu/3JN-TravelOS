@@ -1,0 +1,40 @@
+# Automated dependency maintenance.
+#
+# Two layers work together:
+#   1. Dependabot SECURITY updates — opened automatically (no config needed) the
+#      moment a CVE is published for a dependency we use. Enable them once under
+#      Settings → Code security → "Dependabot alerts" + "Dependabot security
+#      updates" (free on private repos). This is the automated VULN-fixing path.
+#   2. Dependabot VERSION updates — the schedule below. Keeps transitive and dev
+#      dependencies current so the security updates have a clean base to land on.
+#
+# Every Dependabot PR runs the full CI suite (test + audit) before it can merge,
+# so an automated bump can never silently ship a regression.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "security"]
+    commit-message:
+      prefix: "deps"
+      prefix-development: "deps-dev"
+    groups:
+      # One PR per class keeps review sane instead of a PR per package.
+      production:
+        dependency-type: "production"
+      development:
+        dependency-type: "development"
+
+  # Keep the GitHub Actions in our workflows patched too (supply-chain surface).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels: ["ci", "security"]
+    commit-message:
+      prefix: "ci"
