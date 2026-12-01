@@ -1,0 +1,49 @@
+# Continuous integration — runs on EVERY push and pull request, on every branch.
+#
+# This is the regression gate: the deploy workflow only runs on main, but this
+# runs everywhere so a bug or a vulnerable dependency is caught the moment it is
+# pushed — long before it can reach production.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Test suite (must stay green)
+        run: npm test
+        env:
+          NODE_ENV: test
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      # Fail the build on any HIGH or CRITICAL advisory. Moderate/low are reported
+      # (and fixed by Dependabot PRs) but don't block, so the pipeline stays
+      # actionable instead of permanently red on un-upstreamed transitive moderates.
+      - name: Block high/critical vulnerabilities
+        run: npm audit --audit-level=high

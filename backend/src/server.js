@@ -109,6 +109,9 @@ import { stripeEnabled, createCheckoutSession, createRefund, verifyStripeSignatu
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+// Don't advertise the framework/version to attackers (removes "X-Powered-By:
+// Express" — free reconnaissance that helps fingerprint known-CVE versions).
+app.disable('x-powered-by');
 // Trust exactly ONE proxy hop (Vercel / Cloud Run / the agent proxy sit directly
 // in front). This makes req.ip the real client address that the platform appends
 // to X-Forwarded-For, instead of whatever a caller stuffs into that header.

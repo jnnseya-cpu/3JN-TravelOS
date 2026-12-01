@@ -1,0 +1,19 @@
+# Gitleaks configuration for 3JN Travel OS.
+#
+# Extends the full default ruleset and ONLY adds narrow, justified allowlist
+# entries. We deliberately do NOT allowlist by broad path or by rule, so a real
+# secret added anywhere (including the firebase config file) still trips the scan.
+title = "3JN Travel OS gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentionally public values — safe to ship in client code."
+# The Firebase *web* apiKey is a PUBLIC client identifier, documented by Google
+# as safe to embed in frontend code (security is enforced by Firebase Auth
+# authorised domains + Security Rules + App Check, not by hiding this value).
+# Allowlisted by its exact literal, so any OTHER secret is still detected.
+regexes = [
+  '''AIzaSyC-BtZI8KceT2vF9Iz25aDiaURPF2DNY1s''',
+]

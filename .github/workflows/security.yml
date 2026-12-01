@@ -1,0 +1,63 @@
+# Security scanning — static analysis + secret detection.
+#
+# Runs on every push/PR and weekly (so newly-published rules catch old code).
+# Both jobs work on a PRIVATE repo with no paid GitHub Advanced Security licence:
+#   - Semgrep OSS runs in its own container and prints findings in the log.
+#   - Gitleaks runs from its pinned release binary (the binary is MIT/free; only
+#     the gitleaks GitHub Action needs an org licence, which we deliberately avoid).
+#
+# These SURFACE issues for a human to fix — they never auto-rewrite application
+# code, because an auto-applied code "fix" is itself a security risk. Dependency
+# fixes (which are safe and test-gated) are handled by Dependabot, not here.
+name: Security
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays 04:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sast:
+    name: Static analysis (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep scan
+        # Curated rulesets for our stack. --error fails the job only on ERROR-
+        # severity (high-confidence) findings; warnings still print for triage.
+        run: |
+          semgrep scan \
+            --config p/javascript \
+            --config p/nodejs \
+            --config p/owasp-top-ten \
+            --config p/secrets \
+            --config p/xss \
+            --config p/command-injection \
+            --error --severity ERROR --metrics off
+
+  secrets:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history so a secret in any past commit is caught
+      - name: Install gitleaks (pinned)
+        run: |
+          VERSION=8.18.4
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            | tar -xz gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      - name: Scan working tree and full git history
+        run: gitleaks detect --source . --redact --verbose --exit-code 1
