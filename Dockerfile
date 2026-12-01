@@ -17,4 +17,9 @@ ENV NODE_ENV=production
 ENV PORT=8080
 EXPOSE 8080
 
+# Drop root: run as the unprivileged `node` user that the base image ships with,
+# so a process compromise doesn't start out as root inside the container. The app
+# is stateless (writes nothing to disk), so read-only access to /app is enough.
+USER node
+
 CMD ["node", "backend/src/server.js"]

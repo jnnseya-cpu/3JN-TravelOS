@@ -9,11 +9,17 @@ title = "3JN Travel OS gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "Intentionally public values — safe to ship in client code."
+description = "Intentionally public values + synthetic test fixtures."
 # The Firebase *web* apiKey is a PUBLIC client identifier, documented by Google
 # as safe to embed in frontend code (security is enforced by Firebase Auth
 # authorised domains + Security Rules + App Check, not by hiding this value).
 # Allowlisted by its exact literal, so any OTHER secret is still detected.
 regexes = [
   '''AIzaSyC-BtZI8KceT2vF9Iz25aDiaURPF2DNY1s''',
+]
+# The test suite uses only SYNTHETIC fixtures (e.g. booking_token 'TOK-abc123…'),
+# never real credentials, so the generic-api-key heuristic false-positives on
+# them. Application code and config are still fully scanned.
+paths = [
+  '''backend/test/.*''',
 ]

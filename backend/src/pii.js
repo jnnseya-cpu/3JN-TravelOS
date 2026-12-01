@@ -35,7 +35,7 @@ export function encField(v) {
   const s = String(v);
   if (s.startsWith(PREFIX)) return s;
   const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', KEY, iv);
+  const c = createCipheriv('aes-256-gcm', KEY, iv, { authTagLength: 16 });
   const ct = Buffer.concat([c.update(s, 'utf8'), c.final()]);
   return PREFIX + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
 }
@@ -45,7 +45,10 @@ export function decField(v) {
   if (KEY == null || typeof v !== 'string' || !v.startsWith(PREFIX)) return v;
   try {
     const raw = Buffer.from(v.slice(PREFIX.length), 'base64');
-    const d = createDecipheriv('aes-256-gcm', KEY, raw.subarray(0, 12));
+    // Pin authTagLength to 16 so GCM REJECTS a truncated/forgeable tag: without
+    // it, Node accepts short tags (down to 4 bytes), weakening forgery resistance
+    // if an attacker could write a crafted blob into the store. Fail-closed.
+    const d = createDecipheriv('aes-256-gcm', KEY, raw.subarray(0, 12), { authTagLength: 16 });
     d.setAuthTag(raw.subarray(12, 28));
     return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8');
   } catch { return v; }
