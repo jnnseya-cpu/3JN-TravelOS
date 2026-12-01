@@ -41,6 +41,6 @@
     "nodemailer": "10.2.1"
   },
   "devDependencies": {
-    "playwright-core": "1.48.0"
+    "playwright-core": "1.65.1"
   }
 }
