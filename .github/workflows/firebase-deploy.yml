@@ -54,6 +54,16 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
 
+      # The service-account EMAIL (client_email) is a public identifier, not a
+      # secret — printing it lets us hand over the exact IAM grant command. The
+      # private_key is never touched here.
+      - name: Show deploy service-account email (non-secret) + the exact fix
+        run: |
+          SA=$(jq -r .client_email "$RUNNER_TEMP/firebase-sa.json")
+          echo "DEPLOY_SERVICE_ACCOUNT=$SA"
+          echo "To finish setup, a project owner runs (in Cloud Shell):"
+          echo "gcloud iam service-accounts add-iam-policy-binding studio-1885689950-9b056@appspot.gserviceaccount.com --member=\"serviceAccount:$SA\" --role=\"roles/iam.serviceAccountUser\" --project=studio-1885689950-9b056"
+
       - name: Deploy functions + hosting
         run: npx firebase-tools@15 deploy --only functions,hosting --project studio-1885689950-9b056 --non-interactive --force
         env:
