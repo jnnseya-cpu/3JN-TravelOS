@@ -7833,7 +7833,7 @@ test('visa stuck-alert: paid+processing beyond the threshold self-heals then ale
   const admin = createUser({ name: 'Stuck Desk Admin', role: 'admin' });
   const cust = createUser({ name: 'Nafisat Stuck', email: `stuck.${Date.now()}@x.co` });
   // Flight-only reservation is paid + 'processing' immediately (no deferred pay in tests).
-  const r = store.orderVisaReservation(cust.id, { kind: 'flight', origin: 'London', destination: 'Dubai', departDate: '2026-12-01', travellers: 1 });
+  const r = store.orderVisaReservation(cust.id, { kind: 'flight', origin: 'London', destination: 'Dubai', departDate: visaDepart, travellers: 1 });
   assert.ok(r.ok, 'reservation ordered');
   const rid = r.reservation.id;
   assert.ok(r.reservation.paid && r.reservation.status === 'processing', 'paid and processing');
