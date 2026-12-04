@@ -22,7 +22,12 @@
 
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getDatabase } from 'firebase-admin/database';
-import { getAuth } from 'firebase-admin/auth';
+// NOTE: 'firebase-admin/auth' is imported LAZILY inside verifyFirebaseIdToken
+// (not here) on purpose. Its transitive dep jwks-rsa does `require('jose')`, and
+// jose is ESM-only. Node 22 allows require(ESM), but some serverless runtimes
+// (e.g. Vercel's bytecode-compiled functions) do NOT — a static import here would
+// crash the WHOLE function at cold start (ERR_REQUIRE_ESM) before any route runs.
+// app + database do not pull jose, so persistence stays unaffected.
 import { encryptSnapshot, decryptSnapshot } from './pii.js';
 
 export const DEFAULT_DB_URL =
@@ -159,8 +164,13 @@ export function firebaseAdminReady() { return getApps().length > 0; }
 
 export async function verifyFirebaseIdToken(idToken) {
   if (!idToken || !getApps().length) return null;
-  try { return await getAuth().verifyIdToken(String(idToken)); }
-  catch { return null; }
+  // Lazy import (see note by the firebase-admin/app import): only load the auth
+  // module — and its ESM-only jose chain — when a token is actually verified, so
+  // it never touches cold start on runtimes that reject require(ESM).
+  try {
+    const { getAuth } = await import('firebase-admin/auth');
+    return await getAuth().verifyIdToken(String(idToken));
+  } catch { return null; }
 }
 
 // Raw read — returns the stored bytes exactly (PII still ciphertext). Used by the
