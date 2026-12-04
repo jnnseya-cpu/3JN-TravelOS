@@ -22,12 +22,13 @@
 
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getDatabase } from 'firebase-admin/database';
-// NOTE: 'firebase-admin/auth' is imported LAZILY inside verifyFirebaseIdToken
-// (not here) on purpose. Its transitive dep jwks-rsa does `require('jose')`, and
-// jose is ESM-only. Node 22 allows require(ESM), but some serverless runtimes
-// (e.g. Vercel's bytecode-compiled functions) do NOT — a static import here would
-// crash the WHOLE function at cold start (ERR_REQUIRE_ESM) before any route runs.
-// app + database do not pull jose, so persistence stays unaffected.
+// Firebase ID tokens are verified with `jose` DIRECTLY (a clean ESM import),
+// NOT via firebase-admin/auth. That path pulls jwks-rsa, a CommonJS module that
+// does `require('jose')`; jose is ESM-only, and serverless runtimes that compile
+// to bytecode (e.g. Vercel) reject require(ESM) — crashing the function. Verifying
+// with jose ourselves needs only the public project id + Google's public keys, so
+// it works on every runtime and even without a service-account key.
+import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { encryptSnapshot, decryptSnapshot } from './pii.js';
 
 export const DEFAULT_DB_URL =
@@ -157,19 +158,54 @@ export async function persistenceSelfTest() {
   }
 }
 
-// Can the server VERIFY a Firebase sign-in token? True once firebase-admin has
-// initialised (FIREBASE_SERVICE_ACCOUNT valid). Admin login via Firebase needs
-// this; the prototype PIN login does not.
-export function firebaseAdminReady() { return getApps().length > 0; }
-
-export async function verifyFirebaseIdToken(idToken) {
-  if (!idToken || !getApps().length) return null;
-  // Lazy import (see note by the firebase-admin/app import): only load the auth
-  // module — and its ESM-only jose chain — when a token is actually verified, so
-  // it never touches cold start on runtimes that reject require(ESM).
+// The Firebase project id — needed to check a sign-in token's issuer/audience.
+// From an explicit env var, else the service-account JSON, else the RTDB URL host
+// (`<projectId>-default-rtdb.<region>.firebasedatabase.app`), else the default.
+function firebaseProjectId() {
+  const env = process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT;
+  if (env) return String(env).trim();
   try {
-    const { getAuth } = await import('firebase-admin/auth');
-    return await getAuth().verifyIdToken(String(idToken));
+    const sa = process.env.FIREBASE_SERVICE_ACCOUNT;
+    if (sa) { const pid = (typeof sa === 'string' ? JSON.parse(sa) : sa).project_id; if (pid) return String(pid).trim(); }
+  } catch { /* ignore malformed SA */ }
+  try {
+    const host = new URL(process.env.FIREBASE_DATABASE_URL || DEFAULT_DB_URL).hostname;
+    const m = host.match(/^(.+?)-default-rtdb\./) || host.match(/^([^.]+)\./);
+    if (m) return m[1];
+  } catch { /* ignore */ }
+  return null;
+}
+
+// Google's public keys for Firebase ID tokens (RS256). jose fetches + caches them
+// lazily on first verify; constructing this does no network at import time.
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+);
+
+// Can the server VERIFY a Firebase sign-in token? True whenever we know the
+// project id (we verify with jose + Google's public keys — no service account
+// key required). Admin login via Firebase needs this; the PIN login does not.
+export function firebaseAdminReady() { return !!firebaseProjectId(); }
+
+// Verify a Firebase ID token WITHOUT firebase-admin/auth (see the jose import
+// note): check Google's RS256 signature and the issuer/audience for this project.
+// Returns the decoded claims (uid, email, email_verified, name, …) or null.
+export async function verifyFirebaseIdToken(idToken) {
+  const projectId = firebaseProjectId();
+  if (!idToken || !projectId) return null;
+  try {
+    const { payload } = await jwtVerify(String(idToken), FIREBASE_JWKS, {
+      issuer: `https://securetoken.google.com/${projectId}`,
+      audience: projectId,
+      algorithms: ['RS256'],
+    });
+    return {
+      uid: payload.sub,
+      email: payload.email,
+      email_verified: payload.email_verified === true,
+      name: payload.name,
+      ...payload,
+    };
   } catch { return null; }
 }
 
