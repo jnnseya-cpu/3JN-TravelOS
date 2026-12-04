@@ -16,8 +16,6 @@
 // Express unprefixed, or the sitemap and every organic landing page would 404 in
 // production. Keep this list in sync with the matching rewrites in vercel.json.
 
-import { app } from '../backend/src/server.js';
-
 // SERVERLESS RESILIENCE (Vercel): the app starts a background store-load +
 // Firebase RTDB connection at import. If that connection rejects on a cold start
 // (e.g. a credential/token hiccup), the unhandled rejection crashes the whole
@@ -49,7 +47,36 @@ function isSeoPassthrough(pathOnly) {
   );
 }
 
-export default function handler(req, res) {
+// Lazily import the Express app on the FIRST request instead of at module load.
+// A failure here (a module throwing while it initialises on Vercel's runtime) is
+// then CAUGHT and returned as a readable JSON error with the real stack — instead
+// of crashing the whole function into an opaque 500 FUNCTION_INVOCATION_FAILED that
+// hides the cause. nft still statically traces this string-literal dynamic import,
+// so the full backend is bundled. Deferring init also keeps cold start lean.
+let appPromise;
+function loadApp() {
+  if (!appPromise) appPromise = import('../backend/src/server.js').then((m) => m.app);
+  return appPromise;
+}
+
+export default async function handler(req, res) {
+  let app;
+  try {
+    app = await loadApp();
+  } catch (err) {
+    // The backend failed to initialise — surface the ACTUAL reason (this is what
+    // was invisible behind FUNCTION_INVOCATION_FAILED) so it can be diagnosed.
+    appPromise = undefined; // let the next request retry a fresh load
+    console.error('[fn] app init failed:', err && err.stack || err);
+    res.statusCode = 500;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      error: 'app-init-failed',
+      message: String((err && err.message) || err),
+      where: String((err && err.stack) || '').split('\n').slice(0, 6).join(' | '),
+    }));
+    return;
+  }
   try {
     if (req.url) {
       const pathOnly = req.url.split('?')[0];
@@ -61,6 +88,6 @@ export default function handler(req, res) {
   } catch (err) {
     res.statusCode = 500;
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ error: 'function-error', message: String(err && err.message || err) }));
+    res.end(JSON.stringify({ error: 'function-error', message: String((err && err.message) || err) }));
   }
 }
