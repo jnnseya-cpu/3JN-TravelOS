@@ -1611,6 +1611,14 @@ export function subscribeMembership(userId, tierKey, billing = 'monthly') {
 export function renewMembership(userId) {
   const u = db.users.get(userId);
   if (!u || !u.membership?.active) return { ok: false, error: 'no-active-membership' };
+  // IDEMPOTENCY / anti-abuse: only grant the period's ACU once the CURRENT period
+  // has actually elapsed. Without this, a caller on a no-Stripe deployment could
+  // POST /api/membership/renew in a loop and mint unlimited spendable ACU. In
+  // Stripe mode each renewal is a real paid, webhook-idempotent Checkout anyway.
+  const renewsAt = Date.parse(u.membership.renewsAt || 0);
+  if (Number.isFinite(renewsAt) && Date.now() < renewsAt) {
+    return { ok: false, error: 'period-not-elapsed', renewsAt: u.membership.renewsAt, user: publicUser(u) };
+  }
   const yearly = u.membership.billing === 'yearly';
   // FIX: the annual fee is only 2× the monthly price, so a year funds acuPerYear
   // (10% of the annual fee) — NOT acuPerMonth×12, which over-granted ACU ~6× on
@@ -1920,12 +1928,17 @@ export function createPaymentLink(userId, { amountMinor, currency = 'GBP', descr
   if (!u.allAccess && !['merchant', 'partner', 'admin'].includes(u.role)) return { ok: false, error: 'role-not-permitted' };
   const linkId = id('pl');
   const ref = `BP-${randomKey().slice(0, 10).toUpperCase()}`;
+  // Validate currency to a strict ISO-4217 shape (3 letters). Besides correctness,
+  // this stops an attacker putting breakout characters into qrData, which the
+  // merchant portal places inside an inline onclick handler.
+  const cur = /^[A-Za-z]{3}$/.test(String(currency || '')) ? String(currency).toUpperCase() : 'GBP';
+  const amt = Math.max(0, Math.round(Number(amountMinor) || 0));
   const record = {
     id: linkId, userId, ref,
-    amountMinor: Math.max(0, Math.round(Number(amountMinor) || 0)),
-    currency, description: (description || 'Travel payment').slice(0, 120),
+    amountMinor: amt,
+    currency: cur, description: (description || 'Travel payment').slice(0, 120),
     url: `https://pay.3jntravel.com/l/${ref}`,
-    qrData: `bitripay://pay?ref=${ref}&amt=${amountMinor}&cur=${currency}`,
+    qrData: `bitripay://pay?ref=${ref}&amt=${amt}&cur=${cur}`,
     status: 'pending', settledAt: null, createdAt: nowISO(),
   };
   db.paymentLinks.push(record);

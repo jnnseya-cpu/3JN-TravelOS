@@ -2748,7 +2748,7 @@ async function renderEsims() {
   if (!el) return;
   let data; try { data = await api('/api/esims'); } catch { return; }
   const rows = (data.esims || []).map((e) => `
-    <div class="kv"><span>📶 ${e.destination} · ${e.dataGB}GB <span class="muted">${e.coverage}</span></span>
+    <div class="kv"><span>📶 ${esc(e.destination)} · ${e.dataGB}GB <span class="muted">${esc(e.coverage)}</span></span>
       <span>${e.status === 'active'
         ? `<span style="color:var(--green)">active · ${e.dataUsedGB}/${e.dataGB}GB</span>`
         : `<a onclick="activateEsim('${e.id}')" style="color:var(--gold);cursor:pointer">activate</a>`}</span></div>`).join('')
@@ -3002,8 +3002,8 @@ async function renderBitriPay() {
   const money = (minor) => `${s.currency || 'GBP'} ${((minor || 0) / 100).toFixed(2)}`;
   const links = (data.links || []).map((p) => `
     <div class="kv">
-      <span>${p.ref} <span class="muted">${p.description}</span><br><span class="muted" style="font-size:11px">${p.url}</span></span>
-      <span>${money(p.amountMinor)} · ${p.status === 'settled' ? '✓ settled' : `<a onclick="settleLink('${p.id}')" style="color:var(--gold);cursor:pointer">mark paid</a>`} <a onclick="showQR('${p.ref}','${p.qrData}')" style="cursor:pointer" title="QR">▦</a></span>
+      <span>${esc(p.ref)} <span class="muted">${esc(p.description)}</span><br><span class="muted" style="font-size:11px">${esc(p.url)}</span></span>
+      <span>${money(p.amountMinor)} · ${p.status === 'settled' ? '✓ settled' : `<a onclick="settleLink('${esc(p.id)}')" style="color:var(--gold);cursor:pointer">mark paid</a>`} <a onclick="showQR('${esc(p.ref)}','${esc(p.qrData)}')" style="cursor:pointer" title="QR">▦</a></span>
     </div>`).join('') || '<div class="muted" style="font-size:13px">No payment links yet.</div>';
   el.innerHTML = `
     <span class="eyebrow">BitriPay · Payment Links &amp; Settlement <span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.4)">SANDBOX — launching soon</span></span>
@@ -3813,7 +3813,7 @@ async function renderAdmin() {
   const streams = (data.revenueStreams || []).map((s) => `<span class="chip">${s}</span>`).join('');
 
   const activity = (data.activity || []).length
-    ? data.activity.map((e) => `<div class="ln"><span class="ok">●</span> <span style="color:var(--muted-dim)">[${e.type}]</span> ${e.detail}</div>`).join('')
+    ? data.activity.map((e) => `<div class="ln"><span class="ok">●</span> <span style="color:var(--muted-dim)">[${esc(e.type)}]</span> ${esc(e.detail)}</div>`).join('')
     : '<div class="muted" style="font-size:13px">no activity yet — make a booking to populate the feed</div>';
 
   // Build badge — instantly reveals whether THIS browser is on the freshest app
@@ -4454,8 +4454,8 @@ window.openStripeWebhookTool = async () => {
     try { r = await api('/api/admin/stripe/webhook/repair', { method: 'POST', body: JSON.stringify({}) }); }
     catch (e) { toast(e.message || 'Repair failed.'); btn.disabled = false; btn.textContent = '🔧 Point Stripe at this site'; return; }
     if (r?.ok === false) { toast(`⚠ ${r.error || 'Repair failed.'}`); btn.disabled = false; btn.textContent = '🔧 Point Stripe at this site'; return; }
-    if (r.action === 'created' && r.newSecret) {
-      alert(`A NEW webhook endpoint was created at:\n${r.url}\n\n⚠ It has a NEW signing secret. Set this as STRIPE_WEBHOOK_SECRET in your host env and redeploy, or events will be rejected:\n\n${r.newSecret}`);
+    if (r.action === 'created') {
+      alert(`A NEW webhook endpoint was created at:\n${r.url}\n\n⚠ It has a NEW signing secret (${r.secretHint || 'see dashboard'}).\n\nCopy the full signing secret from the Stripe Dashboard → Developers → Webhooks → this endpoint, set it as STRIPE_WEBHOOK_SECRET in your host env, and redeploy — or events will be rejected.`);
     } else {
       toast(r.action === 'already-correct' ? '✓ Already pointed at this site.' : `✓ Webhook repointed to ${r.url} — signing secret preserved.`);
     }

@@ -33,6 +33,9 @@ const NEED_MAP = {
 };
 
 export function plan({ text, context, user, searchTier = 'smart', overrides = {}, preferences = {}, live = null, usage = {} }) {
+  // DoS guard: bound the free text before this function's own regexes (and
+  // parseIntent's) run over it — a multi-megabyte body must not stall the loop.
+  text = String(text || '').slice(0, 2000);
   // Parse relative dates against the REAL current date — a frozen "today"
   // made "in August" / "05/07" resolve into the past, so live providers
   // rejected the departure_date and nothing was bookable.

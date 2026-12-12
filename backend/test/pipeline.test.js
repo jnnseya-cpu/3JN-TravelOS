@@ -1247,7 +1247,10 @@ test('membership: 20% of the subscription auto-funds ACUs at £1 = 100 ACU', () 
   assert.equal(sub.user.acuBalance, 170, '50 starter + 120 funded');
   assert.equal(sub.user.membership.active, true);
 
-  // Each billing period re-funds the allocation.
+  // Renewing BEFORE the period elapses is refused (anti-abuse: no free ACU loop).
+  assert.equal(renewMembership(u.id).ok, false, 'early renewal refused');
+  // Each billing period re-funds the allocation once the period has rolled over.
+  getUserById(u.id).membership.renewsAt = new Date(Date.now() - 1000).toISOString();
   const ren = renewMembership(u.id);
   assert.equal(ren.acuCredited, 120);
   assert.equal(ren.user.acuBalance, 290);
