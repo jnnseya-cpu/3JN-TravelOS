@@ -104,6 +104,7 @@ import { initPersistence, isEnabled, persistenceBackend, persistenceInitError, p
 import { initMailer, isMailerEnabled, sendMail, bookingEmail, MAIN_CONTACT, leadWelcomeEmail, cheapestDateAlertEmail, featureNewsletterEmail } from './mailer.js';
 import { issueHumanChallenge, verifyHumanCheck, verifyLightHuman, rateLimitAuth, rateLimitLiveSearch } from './human-verify.js';
 import { inspectRequest, registerThreat, isThreatBlocked, threatStats } from './threat-shield.js';
+import { sessionTokensEnabled, sessionSecretConfigured, issueSessionToken, verifySessionToken } from './session.js';
 import { isCrawler, renderHome, renderBlogIndex, renderBlogPost, renderDestinationPage, renderDestinationIndex, renderWhy, renderRoutePage, renderRouteIndex, destinationSlugs, routeSlugs } from './seo-render.js';
 import { stripeEnabled, createCheckoutSession, createRefund, verifyStripeSignature, stripeDiagnostic, retrieveCheckoutSession, chargeSavedCard, authorizeSavedCard, captureAuthorization, releaseAuthorization, createDepositCheckoutSession, webhookRegistration, repairWebhookEndpoint } from './stripe.js';
 
@@ -155,26 +156,34 @@ app.use(express.json({
 // Security headers — applied to EVERY response (API JSON and the HTML the API
 // serves, e.g. booking documents). Safe, non-breaking hardening: HSTS (the site
 // is HTTPS-only on Vercel), nosniff, clickjacking protection, a tight referrer
-// policy, and a modest permissions policy. A blocking Content-Security-Policy is
-// deliberately NOT set here — it must be authored and tested against the actual
-// frontend (inline scripts + Firebase/Stripe origins) before enabling, or it
-// breaks the live app. Tracked as a pre-full-launch action.
+// policy, and a modest permissions policy. The Content-Security-Policy below is
+// authored against the actual frontend and emitted on every response; it defaults
+// to REPORT-ONLY (violations POSTed to /api/csp-report) and becomes blocking when
+// CSP_ENFORCE=true, so it can be rolled out without risking the live app.
 // App-aware Content-Security-Policy. Allows exactly what the frontend loads —
 // Firebase (gstatic SDK + googleapis/RTDB + cloud functions), Google Fonts, GTM
 // and the Facebook pixel — while hard-locking the highest-risk vectors
 // (object-src none, base-uri self, frame-ancestors self, form-action self).
-// 'unsafe-inline'/'unsafe-eval' are permitted for scripts/styles because the app
-// uses inline scripts and Firebase; the value here is closing injection SINKS,
-// not eliminating inline. DEFAULTS TO REPORT-ONLY so it can never break the live
-// app — set CSP_ENFORCE=true to switch to blocking once the browser console is
-// confirmed clean of violations.
+// 'unsafe-inline' is retained for script-src/style-src ONLY because the frontend
+// renders ~250 inline event handlers (onclick=…) and a few inline <script> blocks;
+// a CSP cannot allow those without 'unsafe-inline' (a nonce/hash does not cover
+// inline handlers), so removing it requires migrating every handler to
+// addEventListener — a dedicated frontend refactor, tracked separately. 'unsafe-eval'
+// is NOT needed (the codebase contains no eval/new Function) and has been removed,
+// shrinking the injection surface. The real value enforced here is locking every
+// high-risk SINK/EXFIL vector: object-src none, base-uri/frame-ancestors/form-action
+// self, and a strict connect-src allowlist (so injected script still cannot
+// exfiltrate to an arbitrary origin). upgrade-insecure-requests blocks mixed content.
+// DEFAULTS TO REPORT-ONLY so it can never break the live app; violations are POSTed
+// to /api/csp-report. Set CSP_ENFORCE=true to switch to blocking once the report
+// stream is confirmed clean.
 const CSP_POLICY = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
   "frame-ancestors 'self'",
   "form-action 'self' https://checkout.stripe.com",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://www.googletagmanager.com https://connect.facebook.net https://apis.google.com https://widget.trustpilot.com",
+  "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://www.googletagmanager.com https://connect.facebook.net https://apis.google.com https://widget.trustpilot.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: https:",
@@ -182,6 +191,9 @@ const CSP_POLICY = [
   "frame-src 'self' https://www.googletagmanager.com https://td.doubleclick.net https://checkout.stripe.com https://widget.trustpilot.com",
   "worker-src 'self'",
   "manifest-src 'self'",
+  "upgrade-insecure-requests",
+  "report-uri /api/csp-report",
+  "report-to csp-endpoint",
 ].join('; ');
 const CSP_ENFORCE = process.env.CSP_ENFORCE === 'true';
 
@@ -191,8 +203,29 @@ app.use((req, res, next) => {
   res.header('X-Frame-Options', 'SAMEORIGIN');
   res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.header('Permissions-Policy', 'browsing-topics=(), interest-cohort=()');
+  // Modern reporting channel for the report-to directive above (legacy report-uri
+  // kept for older browsers). Points back to our own collector endpoint.
+  res.header('Reporting-Endpoints', 'csp-endpoint="/api/csp-report"');
   res.header(CSP_ENFORCE ? 'Content-Security-Policy' : 'Content-Security-Policy-Report-Only', CSP_POLICY);
   next();
+});
+
+// CSP violation collector. Browsers POST a small JSON report here on any policy
+// violation. We acknowledge fast (204) and log at most a SAMPLED fraction so the
+// endpoint can't be turned into a log-flood DoS, giving the operator visibility
+// into real violations before flipping CSP_ENFORCE=true. Never stores anything.
+let __cspReportSeen = 0;
+app.post('/api/csp-report', express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '64kb' }), (req, res) => {
+  res.status(204).end();
+  try {
+    __cspReportSeen++;
+    if (__cspReportSeen % 25 !== 1) return; // sample ~1 in 25
+    const b = req.body || {};
+    const r = b['csp-report'] || (Array.isArray(b) ? b[0]?.body : b.body) || b;
+    const directive = String(r?.['violated-directive'] || r?.effectiveDirective || '?').slice(0, 60);
+    const blocked = String(r?.['blocked-uri'] || r?.blockedURL || '?').slice(0, 120);
+    console.warn(`[csp-report] ${directive} blocked ${blocked} (sampled 1/25; ${__cspReportSeen} total this instance)`);
+  } catch { /* never let a malformed report throw */ }
 });
 
 // CORS — the frontend is served from the SAME origin as this API (Vercel rewrites
@@ -205,7 +238,7 @@ app.use((req, res, next) => {
   if (allowed) {
     res.header('Access-Control-Allow-Origin', allowed);
     res.header('Vary', 'Origin');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, x-user-id, x-country, x-partner-key, x-staff-pin');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, x-user-id, x-country, x-partner-key, x-staff-pin, x-session-token');
     res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -329,6 +362,9 @@ app.get('/api/auth/precheck', (req, res) => {
   res.json({
     firebaseVerifyReady, persistence: isEnabled(), mailerReady: isMailerEnabled(),
     staffPinConfigured, adminEmailsConfigured, emailAllowlisted, liveMode: LIVE_MODE(),
+    // Which security-critical production secrets are still missing (names only,
+    // never values) — so the operator can finish go-live config from the browser.
+    productionSecretGaps: prodSecretGaps(),
     readyForAdminLogin: (email && pinProven) ? (readyForAdminLogin && emailAllowlisted === true) : readyForAdminLogin,
     verdict: problems.length ? problems : ['All admin-login prerequisites are set. If login still fails, the Firebase user (email+password) may not exist, or your browser is running a cached old version — hard-refresh.'],
   });
@@ -486,6 +522,36 @@ app.use(async (req, res, next) => {
   next();
 });
 
+// SESSION TOKEN enforcement (opt-in via SESSION_TOKENS=true; default OFF → no
+// behaviour change). When enabled, any request that presents an identity
+// (`x-user-id`) must ALSO carry a valid, unexpired `x-session-token` the server
+// minted for that same id — raising a stale/leaked id alone from "is this user
+// forever" to "needs a live, signed, expiring token". Unauthenticated/public
+// requests (no x-user-id) are untouched, as are the login endpoints that MINT the
+// token (they are called before an id exists). A bad/expired token fails closed
+// with 401 session-invalid so the client re-authenticates.
+app.use((req, res, next) => {
+  if (!sessionTokensEnabled()) return next();
+  const uid = req.headers['x-user-id'];
+  if (!uid) return next();
+  const v = verifySessionToken(req.headers['x-session-token']);
+  if (!v || v.uid !== String(uid)) {
+    return res.status(401).json({ error: 'session-invalid', message: 'Your session has expired — please sign in again.' });
+  }
+  next();
+});
+
+// Attach a freshly-minted session token to an auth response payload when the
+// feature is on (no-op otherwise). Called from the login/elevation endpoints so
+// the client receives a token the moment it authenticates, and on account reads
+// so the session slides forward while in active use.
+function attachSession(payload, uid) {
+  if (sessionTokensEnabled() && uid && payload && typeof payload === 'object') {
+    payload.sessionToken = issueSessionToken(uid);
+  }
+  return payload;
+}
+
 // Resolve the active user from a header (prototype "auth").
 // Overlay admin role from the ADMIN_EMAILS allowlist. This is computed from the
 // environment on EVERY request, so an allowlisted owner is admin consistently on
@@ -504,9 +570,21 @@ function applyOwnerRole(user, pinOk = false) {
   // Firebase bridge requires a verified token. When no STAFF_ACCESS_PIN is
   // configured, staffPinOk() is true by design (dev/prototype) and the allowlist
   // promotes on its own — matching the original robust behaviour.
-  if (user && isOwnerEmail(user.email) && user.role !== 'admin' && (pinOk || user.emailVerified)) {
-    return { ...user, role: 'admin' };
-  }
+  //
+  // HARDENED (opt-in, ADMIN_REQUIRE_VERIFIED_EMAIL=true): require a DURABLE
+  // email-verification flag before promoting — the bare PIN-only shortcut (which
+  // in a no-PIN deployment promotes any owner-email account automatically) no
+  // longer elevates on its own. The flag is set only by a real verification step:
+  //  - "Continue with Google" / any Firebase-verified sign-in (markEmailVerified
+  //    when decoded.email_verified === true), or
+  //  - proving the staff PIN once via /api/login or /api/account/elevate (both
+  //    call markEmailVerified), which records verification durably.
+  // So there is no lockout: the owner signs in with Google or unlocks once with
+  // the PIN, and stays admin thereafter across instances. Default OFF (unchanged).
+  if (!user || !isOwnerEmail(user.email) || user.role === 'admin') return user;
+  const requireVerified = process.env.ADMIN_REQUIRE_VERIFIED_EMAIL === 'true';
+  const secondFactor = requireVerified ? (user.emailVerified === true) : (pinOk || user.emailVerified === true);
+  if (secondFactor) return { ...user, role: 'admin' };
   return user;
 }
 function currentUser(req) {
@@ -554,6 +632,36 @@ const isOwnerEmail = (email) => {
 // guests get cached results only, all AI actions are ACU-funded, and demo
 // account surfaces fail closed unless the staff PIN is configured AND supplied.
 const LIVE_MODE = () => process.env.LIVE_MODE === 'true';
+
+// PRODUCTION SECRET AUDIT — one place that checks every security-critical env
+// secret is set before real traffic. Returns the list of gaps (empty = all good)
+// so it can drive both a loud startup warning and the /api/auth/precheck verdict.
+// Each gap degrades a specific defence; none is fatal on its own, so the default
+// is to WARN (never crash a live deploy). Set STRICT_PROD_SECRETS=true to instead
+// fail closed — refuse to boot — for operators who want a hard gate.
+function prodSecretGaps() {
+  const gaps = [];
+  if (!String(process.env.ADMIN_EMAILS || '').trim()) gaps.push('ADMIN_EMAILS is unset — no account can be promoted to admin.');
+  if (!String(process.env.STAFF_ACCESS_PIN || '').trim()) gaps.push('STAFF_ACCESS_PIN is unset — the privileged-area second factor is missing.');
+  if (!String(process.env.HUMAN_CHECK_SECRET || '').trim()) gaps.push('HUMAN_CHECK_SECRET is unset — anti-bot challenge tokens use a per-process key that resets on every cold start.');
+  if (!String(process.env.DATA_ENCRYPTION_KEY || process.env.PII_ENCRYPTION_KEY || '').trim()) gaps.push('DATA_ENCRYPTION_KEY is unset — passport / DOB / national-ID / address are stored in PLAINTEXT at rest.');
+  if (!String(process.env.PUBLIC_BASE_URL || process.env.CORS_ORIGIN || '').trim()) gaps.push('PUBLIC_BASE_URL (or CORS_ORIGIN) is unset — post-payment redirect/return URLs fall back to attacker-influenceable request headers.');
+  if (sessionTokensEnabled() && !sessionSecretConfigured()) gaps.push('SESSION_TOKENS is on but SESSION_TOKEN_SECRET is unset — every cold start invalidates all sessions.');
+  return gaps;
+}
+// Run once at boot. Warn (or, under STRICT_PROD_SECRETS, hard-fail) only in a
+// production / live deployment — dev and test run freely on defaults.
+(function auditProdSecretsAtBoot() {
+  if (!(process.env.NODE_ENV === 'production' || LIVE_MODE())) return;
+  const gaps = prodSecretGaps();
+  if (!gaps.length) return;
+  const banner = '[prod-secrets] Missing/weak production configuration:\n  - ' + gaps.join('\n  - ');
+  if (process.env.STRICT_PROD_SECRETS === 'true') {
+    console.error(banner + '\n[prod-secrets] STRICT_PROD_SECRETS=true → refusing to start.');
+    throw new Error('prod-secret-audit-failed');
+  }
+  console.warn(banner + '\n[prod-secrets] Set these in your host (e.g. Vercel → Project → Settings → Environment Variables), then redeploy. Set STRICT_PROD_SECRETS=true to make this fatal.');
+})();
 // FLIGHT-SECURED SPLIT PAY (staged): when a package's flight must be paid in
 // full at booking (instant-only fare) but the hotel is holdable, pay the flight
 // now (ticket held) and spread the hotel over instalments. OFF until proven with
@@ -1847,7 +1955,7 @@ app.post('/api/account', safe(async (req, res) => {
   }
   const user = createUser({ ...body, signupIp: ip }); // ip → per-IP starter-ACU cap
   await sendWelcomeEmail(user); // AWAIT: complete the send before the serverless freeze
-  res.json({ user });
+  res.json(attachSession({ user }, user.id));
 }));
 
 // Welcome email on first registration. MUST be AWAITED by the caller before the
@@ -1913,7 +2021,10 @@ app.get('/api/account/:id', safe(async (req, res) => {
     if (any) { for (let i = 0; i < mine.length; i++) { if (synced[i]) { try { await emailBookingConfirmation(mine[i]); } catch { /* best-effort */ } } } }
     if (any && IS_SERVERLESS && isEnabled()) await saveMerge(Object.fromEntries(mine.map((b) => [`bookings/${b.id}`, b])));
   } catch (e) { console.error('[console-ticket-sync]', e?.message || e); }
-  res.json({ user, bookings: mine });
+  // Slide the session forward while the console is in active use (the caller
+  // already passed session enforcement to get here, so this only extends a valid
+  // session; no-op when the feature is off).
+  res.json(attachSession({ user, bookings: mine }, caller.id === stored.id ? stored.id : null));
 }));
 
 // Edit an account profile (name, email, bio, avatar, travel profile).
@@ -2830,7 +2941,7 @@ app.post('/api/auth/reviewer', safe((req, res) => {
     return res.status(403).json({ error: 'not-a-demo-account' });
   }
   recordAudit({ actor: 'system', role: 'system', action: 'reviewer.login', entity: 'user', entityId: user.id, summary: 'reviewer magic-link sign-in' });
-  res.json({ user: getUser(user.id) || user });
+  res.json(attachSession({ user: getUser(user.id) || user }, user.id));
 }));
 
 // Lightweight "login" — look up an existing account by email (prototype: no
@@ -2878,7 +2989,7 @@ app.post('/api/login', safe((req, res) => {
   // owner-email account itself can only exist via the Firebase bridge (public
   // signup rejects owner emails), so this can't promote an attacker's account.
   if (wantsAdmin && staffPin() && staffPinOk(req)) markEmailVerified(user.id);
-  res.json({ user: applyOwnerRole(getUser(user.id) || user, staffPinOk(req)) });
+  res.json(attachSession({ user: applyOwnerRole(getUser(user.id) || user, staffPinOk(req)) }, user.id));
 }));
 
 // ---- Membership Programme: subscribe / renew / cancel --------------------
@@ -2978,12 +3089,14 @@ app.post('/api/auth/firebase', safe(async (req, res) => {
   }
   const created = existing || createUser({ email, name: name || decoded.name || undefined, emailVerified: fbVerified, signupIp: clientIp(req) });
   if (!existing) await sendWelcomeEmail(created); // AWAIT so it survives the serverless freeze
-  // Record durable verification only when Firebase actually verified the address.
-  // A PIN-only owner still becomes admin below (stateless, via the PIN in the request).
-  if (fbVerified) markEmailVerified(created.id);
+  // Record durable verification when Firebase verified the address, OR when an
+  // allowlisted owner proved the staff PIN on this request. Both are real second
+  // factors, so either should durably satisfy ADMIN_REQUIRE_VERIFIED_EMAIL — this
+  // keeps the PIN path from being a soft lockout when that gate is enabled.
+  if (fbVerified || (wantsAdmin && pinProven)) markEmailVerified(created.id);
   // Overlay admin from the env allowlist (consistent across serverless instances).
   const user = applyOwnerRole(getUser(created.id) || created, pinProven);
-  res.json({ user, created: !existing });
+  res.json(attachSession({ user, created: !existing }, user.id));
 }));
 
 // Elevate the ALREADY signed-in account to admin by proving the staff PIN. This
@@ -3004,7 +3117,7 @@ app.post('/api/account/elevate', safe((req, res) => {
   // overlay applies to this account from here on (across serverless instances).
   markEmailVerified(user.id);
   recordAudit({ actor: user.id, role: 'admin', action: 'account.elevated', entity: 'user', entityId: user.id, summary: `${user.email} unlocked admin via staff PIN` });
-  res.json({ user: applyOwnerRole(getUser(user.id) || user, staffPinOk(req)) });
+  res.json(attachSession({ user: applyOwnerRole(getUser(user.id) || user, staffPinOk(req)) }, user.id));
 }));
 
 // ---- eSIM Manager ---------------------------------------------------------

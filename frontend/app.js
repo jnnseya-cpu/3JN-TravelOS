@@ -26,6 +26,7 @@ const API_BASE = (typeof window !== 'undefined' && window.API_BASE) ? String(win
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (state.user) headers['x-user-id'] = state.user.id;
+  if (state.sessionToken) headers['x-session-token'] = state.sessionToken; // signed/expiring session (when enabled server-side)
   if (state.country) headers['x-country'] = state.country;
   if (state.staffPin) headers['x-staff-pin'] = state.staffPin; // staff second factor
   let res;
@@ -47,7 +48,19 @@ async function api(path, opts = {}) {
     toast(`⚠ ${msg}`);
     throw new Error(msg);
   }
+  // Capture a freshly-minted session token from ANY auth response (login,
+  // signup, elevate, console load) so it rides on every subsequent request.
+  if (data && typeof data.sessionToken === 'string' && data.sessionToken) {
+    state.sessionToken = data.sessionToken;
+    try { localStorage.setItem('3jn_sess', data.sessionToken); } catch {}
+  }
   if (!res.ok) {
+    // Session expired/invalid (server has SESSION_TOKENS on): clear the stale
+    // token+identity and send the user back to a clean, signed-out state.
+    if (res.status === 401 && data.error === 'session-invalid') {
+      state.sessionToken = null;
+      try { localStorage.removeItem('3jn_sess'); } catch {}
+    }
     // Cold-start grace: the server is still loading its store. Don't bother the
     // user — wait a beat and retry transparently a few times before surfacing.
     if (res.status === 503 && data.error === 'starting-up' && (opts._startRetry || 0) < 4) {
@@ -441,6 +454,7 @@ async function boot() {
   // and serverless instances (the PIN is the stateless second factor sent on
   // every request). Without this, admin access "randomly" dropped after a reload.
   try { const sp = localStorage.getItem('3jn_pin'); if (sp) state.staffPin = sp; } catch {}
+  try { const st = localStorage.getItem('3jn_sess'); if (st) state.sessionToken = st; } catch {}
   refreshNotifications();
   // Reviewer magic-link (?reviewer=KEY): external certification access (e.g.
   // Hotelbeds) — signs in as the isolated demo customer, then strips the param
@@ -3168,6 +3182,7 @@ window.viewEticket = async (bookingId) => {
   try {
     const headers = {};
     if (state.user) headers['x-user-id'] = state.user.id;
+    if (state.sessionToken) headers['x-session-token'] = state.sessionToken;
     const res = await fetch(API_BASE + `/api/book/${bookingId}/document`, { headers });
     if (!res.ok) { toast('Could not load your e-ticket — please try again.'); return; }
     const html = await res.text();
@@ -3619,6 +3634,7 @@ window.downloadBookingPdf = async (id) => {
   try {
     const headers = {};
     if (state.user) headers['x-user-id'] = state.user.id;
+    if (state.sessionToken) headers['x-session-token'] = state.sessionToken;
     const res = await fetch(API_BASE + `/api/book/${id}/document.pdf`, { headers });
     if (!res.ok) { toast('Could not generate the PDF — please try again.'); return; }
     const blob = await res.blob();
@@ -6058,6 +6074,7 @@ window.viewVisaLetter = async (id) => {
   try {
     const headers = {};
     if (state.user) headers['x-user-id'] = state.user.id;
+    if (state.sessionToken) headers['x-session-token'] = state.sessionToken;
     if (state.staffPin) headers['x-staff-pin'] = state.staffPin;
     const res = await fetch(API_BASE + `/api/visaos/applications/${id}/letter`, { headers });
     if (!res.ok) { toast('Letter not available yet.'); return; }
@@ -6426,15 +6443,17 @@ async function restoreSession() {
     // Firebase session to fall back on.
     if (e.status === 404) {
       if (window.firebaseAuth?.reauth) { try { if (await window.firebaseAuth.reauth()) return; } catch {} }
-      try { localStorage.removeItem('3jn_uid'); } catch {}
+      try { localStorage.removeItem('3jn_uid'); localStorage.removeItem('3jn_sess'); } catch {}
       state.user = null;
+      state.sessionToken = null;
     }
   }
 }
 window.signOut = () => {
-  try { localStorage.removeItem('3jn_uid'); } catch {}
+  try { localStorage.removeItem('3jn_uid'); localStorage.removeItem('3jn_sess'); } catch {}
   if (window.firebaseAuth?.available) { try { window.firebaseAuth.signOut(); } catch {} }
   state.user = null;
+  state.sessionToken = null;
   setStaffPin(''); // clear the persisted staff PIN on sign-out
   $('#userChip').classList.add('hidden');
   $('#accountMenu')?.remove();

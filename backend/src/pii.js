@@ -16,41 +16,66 @@
 //     the next time that record is written). Rotating away the key later must be
 //     deliberate — data written under a key cannot be read without it.
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, hkdfSync } from 'node:crypto';
 
 const RAW_KEY = (typeof process !== 'undefined' && process.env && (process.env.DATA_ENCRYPTION_KEY || process.env.PII_ENCRYPTION_KEY)) || null;
-const KEY = RAW_KEY ? scryptSync(RAW_KEY, '3jn-pii-salt-v1', 32) : null;
-const PREFIX = 'enc:v1:';
+// MASTER key: scrypt-derived ONCE from the passphrase (expensive by design, so a
+// weak passphrase is still costly to brute-force). The legacy static salt is kept
+// only so v1 ciphertext written before the per-record-salt upgrade still decrypts.
+const MASTER = RAW_KEY ? scryptSync(RAW_KEY, '3jn-pii-salt-v1', 32) : null;
+const PREFIX_V1 = 'enc:v1:'; // legacy: MASTER key directly, blob = iv|tag|ct
+const PREFIX_V2 = 'enc:v2:'; // current: per-record random salt, blob = salt|iv|tag|ct
+const SALT_LEN = 16;
 
-export function piiEncryptionEnabled() { return !!KEY; }
+export function piiEncryptionEnabled() { return !!MASTER; }
 
-if (!KEY && typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.LIVE_MODE === 'true')) {
+if (!MASTER && typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.LIVE_MODE === 'true')) {
   console.warn('[pii] DATA_ENCRYPTION_KEY is not set — passport / DOB / national-ID / address data is stored in PLAINTEXT at rest. Set DATA_ENCRYPTION_KEY before taking real customer data.');
 }
 
-// Encrypt one scalar value → `enc:v1:<base64(iv|tag|ciphertext)>`. Idempotent
-// (already-encrypted / empty / non-key input passes through).
+// Derive a PER-RECORD subkey from MASTER + a random salt via HKDF-SHA256. HKDF is
+// cheap (unlike scrypt), so encrypting a whole snapshot — many users × many PII
+// fields — stays fast, while every stored value gets its own distinct key. A
+// per-record salt removes the single-static-salt weakness and bounds the blast
+// radius of any one derived key. Returns a 32-byte Buffer.
+function subkey(salt) { return Buffer.from(hkdfSync('sha256', MASTER, salt, Buffer.from('3jn-pii-v2'), 32)); }
+
+// Encrypt one scalar value → `enc:v2:<base64(salt|iv|tag|ciphertext)>`. Idempotent
+// (already-encrypted / empty / non-key input passes through — both v1 and v2).
 export function encField(v) {
-  if (KEY == null || v == null || v === '') return v;
+  if (MASTER == null || v == null || v === '') return v;
   const s = String(v);
-  if (s.startsWith(PREFIX)) return s;
+  if (s.startsWith('enc:')) return s; // already encrypted (v1 or v2) — don't double-wrap
+  const salt = randomBytes(SALT_LEN);
   const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', KEY, iv, { authTagLength: 16 });
+  const c = createCipheriv('aes-256-gcm', subkey(salt), iv, { authTagLength: 16 });
   const ct = Buffer.concat([c.update(s, 'utf8'), c.final()]);
-  return PREFIX + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+  return PREFIX_V2 + Buffer.concat([salt, iv, c.getAuthTag(), ct]).toString('base64');
 }
-// Decrypt an `enc:v1:` value; anything else (legacy plaintext, no key) is returned
-// unchanged. A tamper / wrong-key failure returns the raw value rather than throwing.
+// Decrypt an `enc:v2:` (per-record salt) or legacy `enc:v1:` (MASTER key) value;
+// anything else (legacy plaintext, no key) is returned unchanged. A tamper /
+// wrong-key failure returns the raw value rather than throwing. authTagLength is
+// pinned to 16 so GCM REJECTS a truncated/forgeable tag (Node otherwise accepts
+// tags down to 4 bytes, weakening forgery resistance). Fail-closed.
 export function decField(v) {
-  if (KEY == null || typeof v !== 'string' || !v.startsWith(PREFIX)) return v;
+  if (MASTER == null || typeof v !== 'string') return v;
   try {
-    const raw = Buffer.from(v.slice(PREFIX.length), 'base64');
-    // Pin authTagLength to 16 so GCM REJECTS a truncated/forgeable tag: without
-    // it, Node accepts short tags (down to 4 bytes), weakening forgery resistance
-    // if an attacker could write a crafted blob into the store. Fail-closed.
-    const d = createDecipheriv('aes-256-gcm', KEY, raw.subarray(0, 12), { authTagLength: 16 });
-    d.setAuthTag(raw.subarray(12, 28));
-    return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8');
+    if (v.startsWith(PREFIX_V2)) {
+      const raw = Buffer.from(v.slice(PREFIX_V2.length), 'base64');
+      const salt = raw.subarray(0, SALT_LEN);
+      const iv = raw.subarray(SALT_LEN, SALT_LEN + 12);
+      const tag = raw.subarray(SALT_LEN + 12, SALT_LEN + 28);
+      const d = createDecipheriv('aes-256-gcm', subkey(salt), iv, { authTagLength: 16 });
+      d.setAuthTag(tag);
+      return Buffer.concat([d.update(raw.subarray(SALT_LEN + 28)), d.final()]).toString('utf8');
+    }
+    if (v.startsWith(PREFIX_V1)) {
+      const raw = Buffer.from(v.slice(PREFIX_V1.length), 'base64');
+      const d = createDecipheriv('aes-256-gcm', MASTER, raw.subarray(0, 12), { authTagLength: 16 });
+      d.setAuthTag(raw.subarray(12, 28));
+      return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8');
+    }
+    return v;
   } catch { return v; }
 }
 
@@ -90,5 +115,5 @@ function walk(obj, fn) {
 
 // Encrypt/decrypt a snapshot on a CLONE — never mutate the caller's object (the
 // in-memory store must stay plaintext). No key → identity.
-export function encryptSnapshot(data) { return KEY ? walk(JSON.parse(JSON.stringify(data)), encField) : data; }
-export function decryptSnapshot(data) { return (KEY && data) ? walk(JSON.parse(JSON.stringify(data)), decField) : data; }
+export function encryptSnapshot(data) { return MASTER ? walk(JSON.parse(JSON.stringify(data)), encField) : data; }
+export function decryptSnapshot(data) { return (MASTER && data) ? walk(JSON.parse(JSON.stringify(data)), decField) : data; }
