@@ -12,11 +12,15 @@
 //   4. Interaction     — count of real key/pointer events on the form.
 //   5. Rate limiting   — per-IP attempt ceiling (best-effort per instance).
 
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 const HUMAN_SECRET_ENV = (typeof process !== 'undefined' && process.env && process.env.HUMAN_CHECK_SECRET) || null;
-const SECRET = HUMAN_SECRET_ENV || '3jn-human-gate-v1';
-// The committed fallback is PUBLIC (in source), so its HMAC tokens are forgeable.
+// NEVER fall back to a COMMITTED key — it is public in source, so its HMAC tokens
+// would be forgeable offline (bot-gate bypass). When HUMAN_CHECK_SECRET is unset,
+// use a RANDOM per-process secret: tokens stay unforgeable, they just don't survive
+// a restart / span instances (a fresh challenge is reissued — acceptable for a
+// 10-minute anti-bot token). Set HUMAN_CHECK_SECRET in production for stability.
+const SECRET = HUMAN_SECRET_ENV || randomBytes(32).toString('hex');
 // A stable secret must be shared across serverless instances, so it has to come
 // from the environment. Warn loudly in production if it's missing so the operator
 // sets HUMAN_CHECK_SECRET (the gate still functions; this is defense-in-depth).

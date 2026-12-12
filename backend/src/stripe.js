@@ -178,9 +178,13 @@ export async function repairWebhookEndpoint(targetUrl, { path = '/api/pay/stripe
     const created = await stripePost('/webhook_endpoints', {
       url: targetUrl, enabled_events: ['checkout.session.completed'],
     });
-    // `secret` is returned ONCE, only on creation — the operator must set it as
-    // STRIPE_WEBHOOK_SECRET or the signature check will reject events.
-    return { ok: true, action: 'created', id: created.id, url: created.url, newSecret: created.secret || null };
+    // The signing secret is returned by Stripe ONCE, only on creation. Do NOT echo
+    // it in our HTTP response (it could land in proxy logs / browser history /
+    // client error reporting). Surface only a masked fingerprint; the operator
+    // copies the real whsec_... from the Stripe Dashboard to set STRIPE_WEBHOOK_SECRET.
+    const secret = created.secret || '';
+    const secretHint = secret ? `${secret.slice(0, 8)}…${secret.slice(-4)}` : null;
+    return { ok: true, action: 'created', id: created.id, url: created.url, secretHint, note: 'Copy the signing secret from the Stripe Dashboard → Webhooks → this endpoint, and set it as STRIPE_WEBHOOK_SECRET.' };
   } catch (e) {
     return { ok: false, error: e?.message || 'repair-failed' };
   }

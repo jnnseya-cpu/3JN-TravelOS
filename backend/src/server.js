@@ -304,16 +304,20 @@ app.get('/api/health', (req, res) => res.json({
 // WITHOUT being admin and WITHOUT a terminal. Reveals only yes/no config states
 // (never any secret value). e.g. /api/auth/precheck?email=admin@3jntravel.com
 app.get('/api/auth/precheck', (req, res) => {
+  // Rate-limit: this endpoint reveals an allowlist verdict ONLY to a caller who
+  // proves the staff PIN, so without a throttle it is an unauthenticated PIN
+  // brute-force + owner-email enumeration oracle. Cap attempts per IP.
+  if (!rateLimitAuth(clientIp(req)).ok) return res.status(429).json({ error: 'too-many-requests' });
   const email = String(req.query.email || '').trim().toLowerCase();
   const firebaseVerifyReady = firebaseAdminReady();
   const staffPinConfigured = Boolean(staffPin());
   const adminEmailsConfigured = String(process.env.ADMIN_EMAILS || '').trim().length > 0;
   // Whether a given email is on the admin allowlist is a SECRET (it would let an
   // attacker enumerate the owner addresses to target). Only reveal the per-email
-  // allowlist verdict when the caller proves the staff PIN (header or ?pin=).
-  // Without it, report only the environment's general readiness — never which
-  // specific email is (or isn't) an admin.
-  const pinProven = staffPinConfigured && (req.headers['x-staff-pin'] === staffPin() || req.query.pin === staffPin());
+  // allowlist verdict when the caller proves the staff PIN. Use the CONSTANT-TIME
+  // comparison (secretEq via staffPinOk) — header/body only, never the query
+  // string (which would leak the PIN into access logs / Referer).
+  const pinProven = staffPinConfigured && staffPinOk(req);
   const emailAllowlisted = email && pinProven ? isOwnerEmail(email) : null;
   // Plain-English verdict so a non-technical operator knows the exact fix.
   let readyForAdminLogin = firebaseVerifyReady && staffPinConfigured && adminEmailsConfigured;
@@ -2471,7 +2475,7 @@ app.post('/api/webhooks/cartrawler', safe((req, res) => {
   // event is processed as a harmless simulation.
   if (secret) {
     const got = String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '');
-    if (got !== secret) return res.status(401).json({ error: 'bad-webhook-secret' });
+    if (!secretEq(got, secret)) return res.status(401).json({ error: 'bad-webhook-secret' });
   } else if (cartrawlerEnabled()) {
     return res.status(503).json({ error: 'webhook-secret-unconfigured', message: 'CarTrawler is live but CARTRAWLER_WEBHOOK_SECRET is not set — inbound events are refused until it is.' });
   }
@@ -3457,11 +3461,15 @@ app.get('/api/booking/schema', safe((req, res) => {
 app.post('/api/booking/requirements', safe((req, res) => {
   const { components, destination, nationality, passengers, holidayType, international } = req.body || {};
   if (components != null && !Array.isArray(components)) return res.status(400).json({ error: 'components-must-be-array' });
+  // DoS guard: a real booking has a handful of components — cap the array so an
+  // attacker can't submit hundreds of thousands of elements to burn CPU/heap.
+  if (Array.isArray(components) && components.length > 50) return res.status(400).json({ error: 'too-many-components', max: 50 });
   res.json(bookingRequirements({ components: components || [], destination, nationality, passengers, holidayType, international: international !== false }));
 }));
 app.post('/api/booking/validate', safe((req, res) => {
   const { travellers, travelDate, nationality, destination, fraudSignals, international } = req.body || {};
   if (travellers != null && !Array.isArray(travellers)) return res.status(400).json({ error: 'travellers-must-be-array' });
+  if (Array.isArray(travellers) && travellers.length > 50) return res.status(400).json({ error: 'too-many-travellers', max: 50 });
   const validation = validateBooking({ travellers: travellers || [], travelDate, nationality, destination, international: international !== false });
   res.json({ ...validation, risk: bookingRiskScore(fraudSignals || {}) });
 }));

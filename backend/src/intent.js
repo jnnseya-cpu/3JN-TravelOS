@@ -423,8 +423,13 @@ function parseGroupOrigins(raw) {
   return parties.length >= 2 ? parties : null;
 }
 
+// Longest sensible free-text travel request. Anything beyond this is capped
+// BEFORE the parser's ~70 regexes scan it, so an oversized body can't pin the
+// single-threaded event loop (unauthenticated CPU-exhaustion / ReDoS guard).
+const MAX_INTENT_TEXT = 2000;
+
 export function parseIntent(text, ctx = {}, today = new Date()) {
-  const raw = (text || '').trim();
+  const raw = String(text || '').trim().slice(0, MAX_INTENT_TEXT);
   // Worldwide: resolve a catalogue city OR synthesise any destination on Earth.
   const destination = resolveDestinationFromText(raw);
   const originCity = parseOrigin(raw);
