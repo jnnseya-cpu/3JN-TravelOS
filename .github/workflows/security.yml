@@ -32,7 +32,7 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Semgrep scan
         # Curated rulesets for our stack. --error fails the job only on ERROR-
         # severity (high-confidence) findings; warnings still print for triage.
@@ -50,7 +50,7 @@ jobs:
     name: Secret scan (Gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history so a secret in any past commit is caught
       - name: Install gitleaks (pinned)
