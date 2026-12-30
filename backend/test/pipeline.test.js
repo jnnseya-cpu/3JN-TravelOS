@@ -6290,34 +6290,35 @@ test('flights-only: an explicit "only" drops a loosely-triggered stay + keeps th
 });
 
 // ---- Flights-only fee: the competitive near-free hook (break-even, never a loss) ----
-test('flights-only fee: flat 10% service charge — floored at £4.99, no upper cap, never below cost', () => {
+test('flights-only fee: flat 10% service charge — floored at £4.99, capped at £20, never below cost', () => {
   const cur = { code: 'GBP', symbol: '£', rateFromUSD: 0.79 };
   const feeGbp = (fareGbp) => priceBreakdown({ componentsUSD: fareGbp / 0.79, marketRefUSD: fareGbp / 0.79 * 1.2, currency: cur, flightsOnly: true }).local.commission;
-  // A tiny fare is held at the £4.99 floor (10% of £30 = £3 < floor).
+  // Floor: a tiny fare is held at £4.99 (10% of £30 = £3 < floor).
   assert.ok(Math.abs(feeGbp(30) - 4.99) < 0.1, 'tiny fare held at the £4.99 floor');
-  // Grows with the fare, and with NO cap it rises freely past £15 on a long-haul.
-  assert.ok(feeGbp(1500) > feeGbp(450), 'the fee grows with the fare');
-  assert.ok(feeGbp(1500) > 15, 'no £15 cap — the flat % applies on any fare');
-  // FLAT 10%: above the floor the fee is 10% of the fare (auto-margin only lifts it
-  // on a tiny fare, where 10% is below the floor anyway, so it never applies here).
-  for (const fare of [80, 450, 1500, 3000]) {
+  // Flat 10% between the floor and the cap.
+  assert.ok(Math.abs(feeGbp(80) - 8) < 0.3, '£80 fare → ~£8 (10%)');
+  assert.ok(Math.abs(feeGbp(150) - 15) < 0.3, '£150 fare → ~£15 (10%, still under the £20 cap)');
+  // Cap: once 10% would exceed £20, the fee is held at the £20 cap...
+  assert.ok(Math.abs(feeGbp(250) - 20) < 0.4, '£250 fare → £20 (10% capped)');
+  assert.ok(Math.abs(feeGbp(450) - 20) < 0.4, '£450 fare → £20 (10% capped)');
+  // ...UNLESS our own card cost exceeds £20 on a long-haul — then the fee recovers
+  // cost (never a loss), rising above the cap.
+  assert.ok(feeGbp(1500) > 20, 'long-haul: fee rises above the £20 cap to recover cost (never a loss)');
+  assert.ok(feeGbp(3000) > feeGbp(1500), 'cost-recovery keeps growing on a very long-haul');
+  for (const fare of [80, 250, 1500, 3000]) {
     const fee = feeGbp(fare);
-    const expected = Math.max(4.99, fare * 0.10);
-    assert.ok(Math.abs(fee - expected) < 0.7, `£${fare}: flat 10% service charge £${fee.toFixed(2)} ≈ £${expected.toFixed(2)}`);
     const cardFeeGbp = 0.029 * (fare + fee) + 0.25 * 0.79; // worst-case card fee, GBP
     assert.ok(fee >= cardFeeGbp - 0.6, `£${fare}: fee £${fee.toFixed(2)} still covers the card cost (no loss)`);
   }
-  // Members get a DEEP discount but never a BELOW-COST fee. On a small fare they
-  // pay the flat £4.99 (it already clears the card cost); on a large fare the fee
-  // rises just enough to cover the card fee on the whole ticket — never a loss —
-  // while staying well below the non-member fee.
+  // Members pay the reduced flat £4.99 on a small fare (never below cost), and on a
+  // long-haul the cost-recovery floor applies — never ABOVE the non-member fee.
   const smallMember = priceBreakdown({ componentsUSD: 80 / 0.79, marketRefUSD: 100, currency: cur, flightsOnly: true, memberActive: true }).local.commission;
   assert.ok(Math.abs(smallMember - 4.99) < 0.05, 'small fare: member pays the flat £4.99');
+  assert.ok(smallMember < feeGbp(80), 'member fee is below the non-member fee at that fare');
   const bigMember = priceBreakdown({ componentsUSD: 1500 / 0.79, marketRefUSD: 1800, currency: cur, flightsOnly: true, memberActive: true }).local.commission;
   const bigCardFeeGbp = 0.029 * (1500 + bigMember) + 0.25 * 0.79; // worst-case card fee, GBP
-  assert.ok(bigMember > 4.99, 'large fare: member fee floored above the flat £4.99 to cover cost');
   assert.ok(bigMember >= bigCardFeeGbp - 0.05, 'member fee is never below the card cost (no loss per member flight)');
-  assert.ok(bigMember < feeGbp(1500), 'still much cheaper than the non-member fee');
+  assert.ok(bigMember <= feeGbp(1500) + 0.02, 'member fee never exceeds the non-member fee');
 });
 
 test('refund never pays credit-funded value out as cash', async () => {

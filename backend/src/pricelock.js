@@ -42,13 +42,12 @@ export function autoFrontCapGbp() { return Math.max(0, num(env.AUTO_FRONT_CAP_GB
 // economy short-window figure; set FARE_RISE_ASSUMPTION_PCT from your own data.
 export function fareRiseAssumptionPct() { return Math.max(0, Math.min(0.5, num(env.FARE_RISE_ASSUMPTION_PCT, 0.08))); }
 
-// PAY-MONTHLY SERVICE FEE — covers the extra cost of instalments: paying by
-// instalments means N separate card charges, each carrying a processing fee
-// (~2.5% + a fixed part). A single pay-in-full booking is one charge; a 4-part
-// plan is four. Without this the fee (esp. flights-only 2%) is eaten by Stripe on
-// a monthly plan. Applies to the INSTALMENT (locked) price only — never the
-// pay-now cash headline. Default 3% (covers ~2.5% processing + a slim margin);
-// override with INSTALMENT_FEE_RATE. The tiny fixed-per-charge part is folded in.
+// PAY-LATER PREMIUM — pay-now carries the 10% service charge; PAYING LATER
+// (instalments) carries 13%. This +3-point pay-monthly fee is that premium: it
+// covers the extra cost of instalments (N separate card charges, each with a
+// processing fee) and brings the pay-later service charge to 13% total. Applies
+// to the INSTALMENT (locked) price only — never the pay-now cash headline.
+// Default 0.03 (10% + 3% = 13%); override with INSTALMENT_FEE_RATE.
 export function instalmentFeeRate() { return Math.max(0, Math.min(0.15, num(env.INSTALMENT_FEE_RATE, 0.03))); }
 
 const gbp2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

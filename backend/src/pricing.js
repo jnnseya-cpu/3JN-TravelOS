@@ -143,11 +143,20 @@ export function priceBreakdown({ componentsUSD, marketRefUSD, currency, loyaltyP
   // cap there would be a guaranteed loss. Lower FLIGHT_FEE_STRIPE_PCT to your real
   // blended card rate (~1.5% for UK/EU consumer cards) to bring cheap flights to
   // the £4.99 floor; raise FLIGHT_ONLY_MARGIN_PCT if you want more flight margin.
-  const MEMBER_FLIGHT_MARGIN_PCT = Number(process.env.MEMBER_FLIGHT_MARGIN_PCT || 0);
-  const FLIGHT_ONLY_MARGIN_PCT = Number(process.env.FLIGHT_ONLY_MARGIN_PCT || 15);
+  // Break-even cost recovery (0% margin) — the HARD floor under every flight fee,
+  // so neither the £20 cap nor the member flat fee can ever sell below our actual
+  // card + infra cost on a big-ticket long-haul.
+  const breakevenUSD = autoMarginFlightFeeUSD(componentsUSD, 0);
+  // £20 cap on the flight service charge (SERVICE_CHARGE_CAP_GBP). 0 = no cap. The
+  // cap limits the margin only; the break-even floor below overrides it when our
+  // cost on a long-haul exceeds £20 (recover cost, never a loss).
+  const flightCapUSD = FLIGHT_ONLY_FEE_CAP_GBP > 0 ? FLIGHT_ONLY_FEE_CAP_GBP / 0.79 : Infinity;
   const flightFeeUSD = memberActive
-    ? Math.max(FLIGHT_ONLY_MEMBER_FEE_GBP / 0.79, autoMarginFlightFeeUSD(componentsUSD, MEMBER_FLIGHT_MARGIN_PCT))
-    : Math.max(FLIGHT_ONLY_FEE_GBP / 0.79, componentsUSD * FLIGHT_ONLY_FEE_RATE, autoMarginFlightFeeUSD(componentsUSD, FLIGHT_ONLY_MARGIN_PCT));
+    // Member perk: the reduced flat fee, but never below break-even cost.
+    ? Math.max(breakevenUSD, FLIGHT_ONLY_MEMBER_FEE_GBP / 0.79)
+    // Non-member: flat 10% of the fare, floored at £4.99 and capped at £20, but
+    // never below break-even cost (cost recovery wins over the cap on long-haul).
+    : Math.max(breakevenUSD, Math.min(flightCapUSD, Math.max(FLIGHT_ONLY_FEE_GBP / 0.79, componentsUSD * FLIGHT_ONLY_FEE_RATE)));
   // BEDBANK MARGIN: net-rate (wholesale) hotel cost is marked up at HOTEL_MARGIN_RATE
   // (the real profit) instead of the 10% — so the standard commission applies only
   // to the NON-bedbank remainder, and the bedbank spread is added on top. No-op when
@@ -183,7 +192,7 @@ export function priceBreakdown({ componentsUSD, marketRefUSD, currency, loyaltyP
   const effFeePct = flightsOnly && !memberActive && componentsUSD > 0 ? (grossCommissionUSD / componentsUSD) * 100 : FLIGHT_ONLY_FEE_RATE * 100;
   const feeLabel = flightsOnly
     ? (memberActive ? (FLIGHT_ONLY_MEMBER_FEE_GBP > 0 ? `3JN member flight fee (£${FLIGHT_ONLY_MEMBER_FEE_GBP.toFixed(2)} flat · no % markup)` : 'No flight service fee — Travel+ member')
-      : `3JN flight service fee (${effFeePct.toFixed(1)}%${atFloor ? ` · £${FLIGHT_ONLY_FEE_GBP.toFixed(2)} min` : ''})`)
+      : `3JN flight service fee (${effFeePct.toFixed(1)}%${atFloor ? ` · £${FLIGHT_ONLY_FEE_GBP.toFixed(2)} min` : ''}${atCap ? ` · £${FLIGHT_ONLY_FEE_CAP_GBP.toFixed(2)} max` : ''})`)
     : '3JN service fee (10%)';
   // Duffel pass-through — added ON TOP on a live Duffel order so our supplier
   // cost never erodes the margin. Zero on non-Duffel bookings. Customer price =

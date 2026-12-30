@@ -11,7 +11,13 @@
 // the old split of a 2% flights fee and a 10% package fee, and replacing the old
 // paid monthly membership (membership is now free; the platform earns from this
 // service charge + the per-payment processing fee instead). One knob to tune.
-export const SERVICE_CHARGE_RATE = 0.10;  // 10% service charge on every booking
+export const SERVICE_CHARGE_RATE = 0.10;  // 10% service charge (pay now)
+export const SERVICE_CHARGE_RATE_PAYLATER = 0.13; // 13% when the customer pays later (instalments)
+// Cap on the flights-only service charge (£20). It caps the MARGIN, not our cost:
+// a break-even floor still applies, so a long-haul whose card cost alone tops £20
+// recovers cost and is never sold at a loss. Packages/hotels are uncapped (that is
+// where the margin lives). 0 would mean "no cap".
+export const SERVICE_CHARGE_CAP_GBP = 20;
 export const COMMISSION_RATE = SERVICE_CHARGE_RATE; // packages/hotels take-rate (= unified)
 // BEDBANK / NET-RATE HOTEL MARGIN — the real profit engine. Contracted net (whole-
 // sale) hotel rates sit ~20–40% below retail, so 3JN marks them up to a still-
@@ -20,14 +26,14 @@ export const COMMISSION_RATE = SERVICE_CHARGE_RATE; // packages/hotels take-rate
 // lets flights stay a near-free hook while hotels carry the margin. No-op until
 // net rates flow (Duffel Stays retail isn't net). Override with HOTEL_MARGIN_RATE.
 export const HOTEL_MARGIN_RATE = 0.20;
-// FLIGHTS now carry the SAME unified service charge as everything else (the owner
-// moved the platform to one flat % for all bookings). It keeps the £4.99 FLOOR
-// (a flight fee is never below the Duffel order cost) and the never-below-cost
-// auto-margin guard, but there is NO upper cap — the flat % applies all the way
-// up. Active Travel+ members keep a reduced FLAT flight fee as a free tier perk.
+// FLIGHTS carry the unified 10% service charge, with a £4.99 FLOOR and a £20 CAP
+// (SERVICE_CHARGE_CAP_GBP). The cap limits the MARGIN only: a never-below-cost
+// break-even guard still applies, so a long-haul whose card cost alone exceeds £20
+// recovers cost rather than selling at a loss. Active Travel+ members keep a
+// reduced FLAT flight fee (also never below cost) as a free tier perk.
 export const FLIGHT_ONLY_FEE_RATE = SERVICE_CHARGE_RATE; // flat unified % (was 2%)
 export const FLIGHT_ONLY_FEE_GBP = 4.99;    // floor — never below supplier/booking cost
-export const FLIGHT_ONLY_FEE_CAP_GBP = 0;   // 0 = no cap (flat % applies on any fare)
+export const FLIGHT_ONLY_FEE_CAP_GBP = SERVICE_CHARGE_CAP_GBP; // £20 cap on the flight service charge (margin only; cost floor still applies)
 // GOLDEN RULE — every booking must EARN; 3JN never funds a membership. Members pay
 // a small FLAT flight fee (no % markup), so a member flight is always profitable —
 // cheaper than the non-member 2% on anything above the floor, but never £0/a loss.
