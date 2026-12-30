@@ -4986,6 +4986,14 @@ async function renderMarketplace() {
     </div>`;
   }).join('');
   out.innerHTML = `
+    <div class="card pad" style="margin-bottom:18px;border-color:rgba(201,168,106,0.4)">
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+        <div class="field" style="flex:1;min-width:180px;margin:0"><label>🗺 Find verified stays near a place</label><input class="in" id="mapCity" placeholder="e.g. Dubai, Lagos, London" onkeydown="if(event.key==='Enter')staysMapSearch()" /></div>
+        <div class="field" style="width:150px;margin:0"><label>Radius: <span id="mapRadiusLbl">25</span> km</label><input class="in" id="mapRadius" type="range" min="2" max="100" value="25" oninput="document.getElementById('mapRadiusLbl').textContent=this.value" /></div>
+        <button class="btn btn-gold" onclick="staysMapSearch()">Search map</button>
+      </div>
+      <p class="muted" style="font-size:11.5px;margin:8px 0 0">Community hosts (free to list) shown on a map by distance — 🏆 Superhosts and ⚡ Instant-book first.</p>
+    </div>
     <div class="dest-grid">${cards}</div>
     <div class="card pad" style="margin-top:24px">
       <span class="eyebrow">Every trip is a marketplace basket</span>
@@ -7695,6 +7703,8 @@ async function renderHosting() {
         <button class="btn btn-ghost btn-sm" onclick="hostToggleInstant('${l.id}',${l.instantBook ? 'false' : 'true'})">${l.instantBook ? '⚡ Instant: on' : '⚡ Instant: off'}</button>
         <button class="btn btn-ghost btn-sm" onclick="hostExportCalendar('${l.id}')">🔗 Export iCal</button>
         <button class="btn btn-ghost btn-sm" onclick="hostImportCalendar('${l.id}')">📥 Import iCal</button>
+        <button class="btn btn-ghost btn-sm" onclick="hostSubscribeCalendar('${l.id}')" title="${l.icalUrl ? 'Synced from ' + esc(l.icalUrl) : 'Auto-sync from Airbnb/Booking.com by URL'}">🔄 ${l.icalUrl ? 'Calendar synced' : 'Sync by URL'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="hostSetPin('${l.id}')" title="${l.lat != null ? `Pin: ${l.lat}, ${l.lng}` : 'Drop a precise map pin'}">📍 ${l.lat != null ? 'Map pin set' : 'Set map pin'}</button>
         ${l.status !== 'pending-review' ? `<button class="btn btn-ghost btn-sm" onclick="hostToggle('${l.id}','${l.status === 'live' ? 'paused' : 'live'}')">${l.status === 'live' ? '⏸ Pause listing' : '▶ Go live'}</button>` : '<span class="muted" style="font-size:11.5px">Goes live automatically once 3JN approves it.</span>'}
       </div>
     </div>`).join('') || '<p class="muted" style="font-size:12.5px">No properties yet — publish your first on the right. It goes through AI verification + admin review, then sells inside packages automatically.</p>';
@@ -7953,6 +7963,87 @@ window.hostImportCalendar = async (id) => {
     toast(`📥 Imported — ${r.added} date${r.added === 1 ? '' : 's'} blocked (total blocked: ${r.totalBlocked}).`);
     renderHosting();
   } catch {}
+};
+
+// Live two-way iCal: subscribe to the URL the other platform publishes; 3JN
+// fetches it (SSRF-safe) and keeps availability in sync automatically.
+window.hostSubscribeCalendar = async (id) => {
+  const url = prompt('Paste the iCal URL your other platform publishes (Airbnb → Availability → Export calendar; Booking.com → Sync calendars). Leave blank to stop syncing:');
+  if (url === null) return;
+  try {
+    const r = await api(`/api/host/listings/${id}/calendar/subscribe`, { method: 'POST', body: JSON.stringify({ url: url.trim() }) });
+    if (r.unsubscribed) { toast('🔕 Calendar subscription removed.'); }
+    else if (r.sync && r.sync.ok) toast(`🔄 Subscribed & synced — ${r.sync.added} date${r.sync.added === 1 ? '' : 's'} blocked. We’ll refresh it automatically.`);
+    else toast(`🔄 Subscribed. First sync couldn’t complete${r.sync && r.sync.message ? ': ' + r.sync.message : ''} — we’ll retry automatically.`);
+    renderHosting();
+  } catch {}
+};
+
+// Drop a precise map pin so the property sits exactly right in map/radius search.
+window.hostSetPin = async (id) => {
+  const v = prompt('Enter the property’s coordinates as "latitude, longitude" (from Google Maps → right-click the spot → copy). Leave blank to clear:');
+  if (v === null) return;
+  let lat = null, lng = null;
+  if (v.trim()) {
+    const m = v.split(',').map((x) => Number(x.trim()));
+    if (m.length !== 2 || !Number.isFinite(m[0]) || !Number.isFinite(m[1])) { toast('Please enter "lat, lng" — e.g. 25.0772, 55.1385.'); return; }
+    [lat, lng] = m;
+  }
+  try {
+    await api(`/api/host/listings/${id}`, { method: 'PATCH', body: JSON.stringify({ lat, lng }) });
+    toast(lat == null ? 'Map pin cleared — using the city centre.' : `📍 Map pin set to ${lat}, ${lng}.`);
+    renderHosting();
+  } catch {}
+};
+
+// ---- Guest map / radius search --------------------------------------------
+window.staysMapSearch = () => {
+  const city = ($('#mapCity')?.value || '').trim();
+  const radiusKm = Number($('#mapRadius')?.value) || 25;
+  if (!city) { toast('Enter a city or place to search.'); return; }
+  openStaysMap(city, radiusKm);
+};
+// Render verified host stays near a place on a lightweight, dependency-free SVG
+// map (no external tiles) with a radius circle, plus a distance-sorted list.
+window.openStaysMap = async (city, radiusKm = 25) => {
+  let d;
+  try { d = await api(`/api/stays/map?city=${encodeURIComponent(city)}&radiusKm=${radiusKm}`); } catch { return; }
+  const list = d.listings || [];
+  if (!list.length) {
+    modal(`<span class="eyebrow">Map search</span><h3 style="margin:6px 0">No verified stays near ${esc(city)}</h3>
+      <p class="muted" style="font-size:13px">No community host listings within ${d.radiusKm}km yet. Try a wider radius or a nearby city — or list your own place for free from the Hosting page.</p>`);
+    return;
+  }
+  // Project lat/lng to an SVG viewBox fitted to the pins + centre.
+  const pts = list.map((l) => [l.lat, l.lng]); if (d.center) pts.push([d.center.lat, d.center.lng]);
+  let minLat = Math.min(...pts.map((p) => p[0])), maxLat = Math.max(...pts.map((p) => p[0]));
+  let minLon = Math.min(...pts.map((p) => p[1])), maxLon = Math.max(...pts.map((p) => p[1]));
+  const padLat = (maxLat - minLat) * 0.15 || 0.05, padLon = (maxLon - minLon) * 0.15 || 0.05;
+  minLat -= padLat; maxLat += padLat; minLon -= padLon; maxLon += padLon;
+  const W = 600, H = 360;
+  const X = (lon) => ((lon - minLon) / (maxLon - minLon || 1)) * W;
+  const Y = (lat) => H - ((lat - minLat) / (maxLat - minLat || 1)) * H;
+  const pxPerKm = H / (((maxLat - minLat) || 1) * 111);
+  let circle = '';
+  if (d.center) {
+    const cx = X(d.center.lng).toFixed(1), cy = Y(d.center.lat).toFixed(1);
+    circle = `<circle cx="${cx}" cy="${cy}" r="${Math.max(8, d.radiusKm * pxPerKm).toFixed(1)}" fill="rgba(201,168,106,0.09)" stroke="rgba(201,168,106,0.55)" stroke-dasharray="4 4"/><circle cx="${cx}" cy="${cy}" r="3" fill="#d8b46a"/>`;
+  }
+  const pins = list.map((l, i) => {
+    const x = X(l.lng).toFixed(1), y = Y(l.lat).toFixed(1);
+    const col = l.superhost ? '#d8b46a' : '#8ba69f';
+    return `<g><circle cx="${x}" cy="${y}" r="7" fill="${col}" stroke="#0c0d10" stroke-width="1.5"${l.instantBook ? ' stroke-dasharray="2 1.5"' : ''}><title>${esc(l.title)} · $${l.nightlyUSD}/night${l.distanceKm != null ? ' · ' + l.distanceKm + 'km' : ''}${l.superhost ? ' · Superhost' : ''}</title></circle><text x="${x}" y="${Number(y) - 10}" text-anchor="middle" font-size="9" fill="#eef2fb">${i + 1}</text></g>`;
+  }).join('');
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#12141a;border-radius:10px;border:1px solid rgba(255,255,255,0.08)">${circle}${pins}</svg>`;
+  const rows = list.map((l, i) => `<div class="kv" style="align-items:flex-start">
+    <span><strong>${i + 1}. ${esc(l.title)}</strong> <span class="muted" style="font-size:11.5px">· ${esc(l.city)}${l.distanceKm != null ? ' · ' + l.distanceKm + 'km away' : ''} · sleeps ${l.sleeps}</span><br>
+      <span style="font-size:11.5px">${l.reviewCount ? '⭐ ' + l.avgStars + ' (' + l.reviewCount + ')' : 'No reviews yet'}${l.superhost ? ' · 🏆 Superhost' : ''}${l.instantBook ? ' · ⚡ Instant' : ''}</span></span>
+    <span style="text-align:right;white-space:nowrap"><strong style="color:var(--gold)">$${l.nightlyUSD}</strong><span class="muted" style="font-size:11px">/night</span><br>
+      <a style="color:var(--blue-bright);cursor:pointer;font-size:11.5px" onclick="closeModal();planDest('${esc(l.city)}')">Build package →</a></span></div>`).join('');
+  modal(`<span class="eyebrow">Map search · ${d.count} stay${d.count === 1 ? '' : 's'} within ${d.radiusKm}km of ${esc(city)}</span>
+    <div style="margin:10px 0">${svg}</div>
+    <div class="muted" style="font-size:11px;margin:-2px 0 10px">Gold pin = 🏆 Superhost · dashed ring = ⚡ Instant book · gold dashed circle = your ${d.radiusKm}km radius. Positions are approximate.</div>
+    <div style="max-height:260px;overflow:auto">${rows}</div>`);
 };
 
 // Uploaded property photos (compressed data URLs), collected before publish.

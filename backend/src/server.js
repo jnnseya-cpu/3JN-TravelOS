@@ -37,6 +37,7 @@ import {
   createHostListing, listHostListings, hostEarnings,
   registerHost, updateHostListing, hostBookings, hostDashboard, updateHostPayout,
   addHostReview, hostListingReviews, hostCalendarICS, importHostCalendarText,
+  hostListingsNear, setListingIcalUrl, syncListingIcal, listingIcalStatus, refreshDueIcalSubscriptions,
   grantComplimentaryElite, compEliteCount, COMP_ELITE_LIMIT, usageStats,
   acuWallet, acuTransactions, aiCostReport, recordAiRequestCost,
   placeSearchDeposit, refundSearchDeposit, listSearchDeposits, convertDepositToBooking, applyDepositCreditToBooking, forfeitSearchDeposit, SEARCH_DEPOSIT_GBP,
@@ -3886,6 +3887,14 @@ app.get('/api/cron/instalments', safe(async (req, res) => {
   const results = await runInstalmentEnforcement();
   res.json({ ok: true, checked: results.checked, reminders: results.reminders, warned: results.warned, defaulted: results.defaulted, securing: results.securing, potWatches: results.potWatches });
 }));
+// Periodic host iCal sync — refresh every subscribed listing's calendar from its
+// source URL (SSRF-safe fetch). Protected by CRON_SECRET, same as the others.
+app.get('/api/cron/ical-sync', safe(async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !secretEq(req.headers.authorization, `Bearer ${secret}`)) return res.status(401).json({ error: 'unauthorized' });
+  const r = await refreshDueIcalSubscriptions({ staleHours: Number(req.query.staleHours) || 6 });
+  res.json(r);
+}));
 // Weekly feature newsletter to every registered user (Vercel cron → GET, weekly).
 // Protected by CRON_SECRET when set. Idempotent: each user carries a
 // lastNewsletterAt, so a retry (or the admin trigger firing the same day) never
@@ -6221,6 +6230,41 @@ app.post('/api/host/listings/:id/calendar/import', safe((req, res) => {
   const r = importHostCalendarText(req.params.id, user.id, (req.body || {}).ics || '');
   if (!r.ok) return res.status(r.error === 'forbidden' ? 403 : 400).json(r);
   res.json(r);
+}));
+// LIVE iCal URL subscription — status / subscribe (+ first sync) / sync-now /
+// unsubscribe. The fetch always goes through the SSRF-safe fetcher in the store.
+app.get('/api/host/listings/:id/calendar/status', safe((req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required' });
+  const r = listingIcalStatus(req.params.id, user.id);
+  if (!r.ok) return res.status(404).json(r);
+  res.json(r);
+}));
+app.post('/api/host/listings/:id/calendar/subscribe', safe(async (req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required' });
+  const set = setListingIcalUrl(req.params.id, user.id, (req.body || {}).url || '');
+  if (!set.ok) return res.status(set.error === 'forbidden' ? 403 : 400).json(set);
+  if (!set.icalUrl) return res.json({ ok: true, unsubscribed: true }); // empty url = unsubscribe
+  const sync = await syncListingIcal(req.params.id, user.id);
+  res.json({ ok: true, icalUrl: set.icalUrl, sync });
+}));
+app.post('/api/host/listings/:id/calendar/sync', safe(async (req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required' });
+  const r = await syncListingIcal(req.params.id, user.id);
+  if (!r.ok) return res.status(r.error === 'forbidden' ? 403 : 400).json(r);
+  res.json(r);
+}));
+// Map / radius search — live verified stays near a city or lat/lng, with distance.
+app.get('/api/stays/map', safe((req, res) => {
+  const { city, lat, lng, radiusKm } = req.query || {};
+  res.json(hostListingsNear({
+    city: city || null,
+    lat: lat != null && lat !== '' ? Number(lat) : null,
+    lng: lng != null && lng !== '' ? Number(lng) : null,
+    radiusKm: radiusKm != null && radiusKm !== '' ? Number(radiusKm) : 25,
+  }));
 }));
 
 // ---- Disruption Agent: monitors booked flights, rebooks automatically ------

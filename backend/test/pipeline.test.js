@@ -1859,6 +1859,39 @@ test('host upgrade: real reviews → Superhost + reliability, instant-book defau
   assert.equal(hostCalendarICS(mine.id, intruder.id).error, 'forbidden', 'only the owner can export the calendar');
 });
 
+import { hostListingsNear, setListingIcalUrl, syncListingIcal, listingGeo, listingIcalStatus } from '../src/store.js';
+test('host map/radius search + live iCal URL subscription (SSRF-safe, injected fetcher)', async () => {
+  const host = createUser({ name: 'Geo Host', email: 'geo.host@example.com' });
+  registerHost(host.id, { displayName: 'Geo', payout: { accountHolder: 'Geo H', accountNumber: 'GB29NWBK60161331926819', bankName: 'HSBC' } });
+  const near = createHostListing(host.id, { title: 'Dubai Marina Near', city: 'Dubai', nightlyUSD: 40, sleeps: 2, address: '1 Marina Walk, Dubai', lat: 25.21, lng: 55.28, photos: Array.from({ length: 10 }, (_, i) => `https://p.example.com/n/${i}.jpg`) });
+  const far = createHostListing(host.id, { title: 'London Thames Far', city: 'London', nightlyUSD: 40, sleeps: 2, address: '1 Thames Path, London', photos: Array.from({ length: 10 }, (_, i) => `https://p.example.com/f/${i}.jpg`) });
+  reviewHostListing(near.listing.id, { decision: 'approve', reviewerId: 'admin_test' });
+  reviewHostListing(far.listing.id, { decision: 'approve', reviewerId: 'admin_test' });
+  assert.equal(near.listing.lat, 25.21, 'precise map pin stored');
+  assert.equal(listingGeo(far.listing).source, 'city', 'no pin → falls back to the city centroid');
+
+  // Radius search centred on Dubai: the Dubai listing is within 25km, London is not.
+  const map = hostListingsNear({ city: 'Dubai', radiusKm: 25 });
+  assert.ok(map.listings.some((l) => l.title === 'Dubai Marina Near'), 'Dubai listing is in range');
+  assert.ok(!map.listings.some((l) => l.title === 'London Thames Far'), 'a London listing is excluded from a Dubai radius');
+  assert.ok(map.center && map.listings[0].distanceKm != null, 'results carry a centre + distances');
+
+  // Live subscription with an INJECTED fetcher (never touches the network in tests).
+  assert.equal(setListingIcalUrl(near.listing.id, host.id, 'https://cal.example.com/feed.ics').ok, true);
+  const fetcher = async () => ({ ok: true, text: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270301\r\nDTEND;VALUE=DATE:20270303\r\nEND:VEVENT\r\nEND:VCALENDAR' });
+  const sync = await syncListingIcal(near.listing.id, host.id, { fetcher });
+  assert.equal(sync.ok, true);
+  assert.ok(sync.added >= 2, 'the subscribed calendar blocked the busy dates (01–02 Mar)');
+  assert.equal(listingIcalStatus(near.listing.id, host.id).icalSync.status, 'ok');
+  // Owner guard on sync.
+  const intruder = createUser({ name: 'Geo Intruder', email: 'geo.intr@example.com' });
+  assert.equal((await syncListingIcal(near.listing.id, intruder.id, { fetcher })).error, 'forbidden');
+  // A failed fetch records an error status without throwing.
+  const bad = await syncListingIcal(near.listing.id, host.id, { fetcher: async () => ({ ok: false, error: 'http-404' }) });
+  assert.equal(bad.ok, false);
+  assert.equal(listingIcalStatus(near.listing.id, host.id).icalSync.status, 'error');
+});
+
 // ---- Mode competition: port towns get ferries & international coaches -------
 test('port origin: "paris from dover" competes ferry/coach/train — never a fake flight', () => {
   const r = plan({
