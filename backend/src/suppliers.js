@@ -967,7 +967,7 @@ export function scanAll(intent, dest, origin, live = null, communityHosts = null
             roomSizeSqm: ld.sizeSqm || undefined,
             houseRules: [ld.smokingAllowed ? 'Smoking allowed' : 'No smoking', ld.petsAllowed ? 'Pets allowed' : 'No pets', ld.partyAllowed ? 'Parties allowed' : 'No parties', ld.childrenAllowed === false ? 'No children' : 'Children welcome'].join(' · '),
             services: ld.services || [],
-            instantBooking: !!ld.instantBooking,
+            instantBooking: l.instantBook !== false && ld.instantBooking !== false,
             area: ld.area || l.city,
             address: l.address,
             photos: l.photos, // hosted by US → real photos (min 10, max 100)
@@ -975,7 +975,13 @@ export function scanAll(intent, dest, origin, live = null, communityHosts = null
             videoUrl: ld.videoUrl || undefined,
             amenities: l.amenities,
             facilities: ld.facilities || [],
-            guestRating: Math.round(l.reliabilityScore) / 10,
+            // Prefer the REAL guest rating once reviews exist; fall back to the
+            // verification-derived score for a brand-new listing. reviews count +
+            // superhost feed the ranking that can lift a great host above hotels.
+            guestRating: (l.reviewCount > 0 && l.guestRating != null) ? l.guestRating : Math.round(l.reliabilityScore) / 10,
+            reviews: l.reviewCount || 0,
+            avgStars: l.avgStars || 0,
+            superhost: !!l.superhost,
             community: true,
             hostName: l.hostName,
             description: ld.description || `${l.title} — a 3JN-verified community host property in ${l.city}, hosted by ${l.hostName}.`,

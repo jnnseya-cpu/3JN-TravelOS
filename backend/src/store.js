@@ -5245,6 +5245,13 @@ export function createHostListing(userId, { title, city, address, propertyType =
     details: sanitizeListingDetails({ ...fullSchema, propertyType, depositPct: isExperience ? 100 : fullSchema.depositPct }),
     // Availability calendar: dates the host blocked + per-date price overrides.
     availability: { blocked: [], priceOverridesUSD: {} },
+    // INSTANT BOOK: on by default — guests book and are confirmed immediately (no
+    // host approval round-trip). A host can turn it off to review requests first.
+    instantBook: fullSchema.instantBook !== false && fullSchema.instantBooking !== false,
+    // GUEST REVIEWS: real ratings from guests who stayed, aggregated here and fed
+    // into reliability + search ranking. reviewCount/avgStars/guestRating start
+    // empty; the listing rides on its verification score until reviews arrive.
+    reviewCount: 0, avgStars: 0, guestRating: null, superhost: false,
     verified: false,           // becomes true only on admin approval
     reliabilityScore: 82,
     // MODERATION GATE: no property goes online for public booking until AI
@@ -5380,6 +5387,7 @@ export function updateHostListing(userId, listingId, patch = {}) {
     if (!['live', 'paused'].includes(patch.status)) return { ok: false, error: 'invalid-status', message: 'Status must be live or paused.' };
     l.status = patch.status;
   }
+  if (patch.instantBook !== undefined) l.instantBook = !!patch.instantBook;
   if (patch.sleeps !== undefined) l.sleeps = Math.max(1, Math.min(20, Math.round(Number(patch.sleeps) || l.sleeps)));
   if (patch.title !== undefined && String(patch.title).trim()) l.title = String(patch.title).trim().slice(0, 80);
   // Full-schema detail update: re-sanitize the merged detail so bounds hold.
@@ -5456,6 +5464,116 @@ export function hostDashboard(userId) {
     bookings: registered ? hostBookings(userId) : [],
     earnings: registered ? hostEarnings(userId) : null,
   };
+}
+
+// ---- Guest reviews & ratings (real, booking-gated) --------------------------
+// A guest who actually booked a hosted stay can rate it 1–5 ★ with a comment,
+// once per booking. The rating flows into the supplier score, re-derives the
+// listing's reliability (syncHostReliabilityFromReviews) and its /10 guestRating,
+// and updates the Superhost flag — all of which feed search ranking so genuinely
+// great hosts rise above hotels.
+export const SUPERHOST = { minAvgStars: 4.5, minReviews: 5 };
+function recomputeHostRating(listing) {
+  const reviews = db.reviews.filter((r) => r.supplier === listing.title);
+  listing.reviewCount = reviews.length;
+  if (reviews.length) {
+    const avg = reviews.reduce((s, r) => s + (Number(r.rating) || 0), 0) / reviews.length;
+    listing.avgStars = Math.round(avg * 10) / 10;
+    listing.guestRating = Math.round((avg / 5) * 100) / 10; // 0–10 scale used by ranking
+  } else {
+    listing.avgStars = 0; listing.guestRating = null;
+  }
+  listing.superhost = !!listing.verified && listing.instantBook !== false
+    && listing.reviewCount >= SUPERHOST.minReviews && listing.avgStars >= SUPERHOST.minAvgStars;
+  return listing;
+}
+export function hostListingReviews(listingId) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return [];
+  return db.reviews.filter((r) => r.supplier === l.title)
+    .map((r) => ({ id: r.id, rating: r.rating, comment: r.comment, at: r.at }))
+    .sort((a, b) => (a.at < b.at ? 1 : -1));
+}
+export function addHostReview({ bookingId, listingId = null, userId, rating, comment = '' } = {}) {
+  const u = userId ? db.users.get(userId) : null;
+  if (!u) return { ok: false, error: 'auth-required', message: 'Sign in to leave a review.' };
+  const booking = db.bookings.get(bookingId);
+  if (!booking) return { ok: false, error: 'booking-not-found', message: 'We could not find that booking.' };
+  if (booking.userId !== userId) return { ok: false, error: 'not-your-booking', message: 'You can only review a stay you booked.' };
+  if (booking.status === 'cancelled') return { ok: false, error: 'booking-cancelled', message: 'A cancelled booking cannot be reviewed.' };
+  // The booking must actually contain a hosted stay (optionally the named one).
+  const hostComps = (booking.option?.components || []).filter((c) => c.type === 'host');
+  if (!hostComps.length) return { ok: false, error: 'no-host-stay', message: 'This booking has no hosted stay to review.' };
+  const listing = listingId
+    ? db.hostListings.find((x) => x.id === listingId && hostComps.some((c) => c.supplier === x.title))
+    : db.hostListings.find((x) => hostComps.some((c) => c.supplier === x.title));
+  if (!listing) return { ok: false, error: 'listing-not-found', message: 'That property is not on this booking.' };
+  // One review per booking per listing.
+  if (db.reviews.some((r) => r.bookingId === bookingId && r.supplier === listing.title)) {
+    return { ok: false, error: 'already-reviewed', message: 'You have already reviewed this stay.' };
+  }
+  const stars = Math.max(1, Math.min(5, Math.round(Number(rating) || 0)));
+  if (!(stars >= 1 && stars <= 5)) return { ok: false, error: 'invalid-rating', message: 'Rating must be 1–5 stars.' };
+  addReview({ supplier: listing.title, rating: stars, comment: String(comment || '').slice(0, 1000), bookingId, userId });
+  syncHostReliabilityFromReviews(listing.title); // 60% history / 40% guest voice
+  recomputeHostRating(listing);
+  pushNotification(listing.hostId, {
+    type: 'info', icon: '⭐', title: 'New guest review',
+    body: `${listing.title} received ${stars}★${comment ? ` — “${String(comment).slice(0, 60)}”` : ''}. Your rating is now ${listing.avgStars}★ over ${listing.reviewCount} review${listing.reviewCount === 1 ? '' : 's'}${listing.superhost ? ' · Superhost ⭐' : ''}.`,
+  });
+  recordAudit({ actor: userId, role: 'consumer', action: 'host.review.created', entity: 'hostListing', entityId: listing.id, summary: `${stars}★ · ${listing.title} · now ${listing.avgStars}★/${listing.reviewCount}` });
+  return { ok: true, listingId: listing.id, avgStars: listing.avgStars, reviewCount: listing.reviewCount, guestRating: listing.guestRating, reliabilityScore: listing.reliabilityScore, superhost: listing.superhost };
+}
+
+// ---- iCal calendar feed (export) + import -----------------------------------
+// Two-way calendar so a host can keep 3JN in sync with Airbnb/Booking.com etc.
+// EXPORT is a standard VCALENDAR of the host's blocked dates (all-day VEVENTs);
+// IMPORT parses pasted .ics text and blocks every busy date it finds. Import is
+// deliberately TEXT-only (no server-side URL fetch) to avoid SSRF.
+function icsDate(d) { return String(d).slice(0, 10).replace(/-/g, ''); }
+function icsAddDays(ymd, n) {
+  const dt = new Date(ymd + 'T00:00:00Z'); dt.setUTCDate(dt.getUTCDate() + n);
+  return dt.toISOString().slice(0, 10);
+}
+export function hostCalendarICS(listingId, ownerId) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return { ok: false, error: 'not-found' };
+  if (l.hostId !== ownerId) return { ok: false, error: 'forbidden', message: 'Only the owner can export this calendar.' };
+  const blocked = [...new Set((l.availability?.blocked || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+  const stamp = nowISO().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//3JN Travel OS//Host Calendar//EN', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${l.title} — availability`];
+  for (const d of blocked) {
+    lines.push('BEGIN:VEVENT', `UID:${l.id}-${icsDate(d)}@3jntravel`, `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${icsDate(d)}`, `DTEND;VALUE=DATE:${icsDate(icsAddDays(d, 1))}`,
+      'SUMMARY:Unavailable (3JN)', 'TRANSP:OPAQUE', 'END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  return { ok: true, ics: lines.join('\r\n'), filename: `${l.id}.ics`, blockedCount: blocked.length };
+}
+export function importHostCalendarText(listingId, ownerId, icsText) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return { ok: false, error: 'not-found' };
+  if (l.hostId !== ownerId) return { ok: false, error: 'forbidden', message: 'Only the owner can import a calendar.' };
+  const text = String(icsText || '');
+  if (text.length > 2_000_000) return { ok: false, error: 'too-large', message: 'Calendar file is too large.' };
+  // Expand each VEVENT's [DTSTART, DTEND) all-day span into individual busy dates.
+  const dates = new Set();
+  const events = text.split(/BEGIN:VEVENT/i).slice(1);
+  for (const ev of events) {
+    const sm = /DTSTART[^:]*:(\d{8})/i.exec(ev); if (!sm) continue;
+    const start = `${sm[1].slice(0, 4)}-${sm[1].slice(4, 6)}-${sm[1].slice(6, 8)}`;
+    const em = /DTEND[^:]*:(\d{8})/i.exec(ev);
+    const end = em ? `${em[1].slice(0, 4)}-${em[1].slice(4, 6)}-${em[1].slice(6, 8)}` : icsAddDays(start, 1);
+    let cur = start, guard = 0;
+    while (cur < end && guard++ < 731) { if (/^\d{4}-\d{2}-\d{2}$/.test(cur)) dates.add(cur); cur = icsAddDays(cur, 1); }
+  }
+  l.availability = l.availability || { blocked: [], priceOverridesUSD: {} };
+  const before = new Set(l.availability.blocked || []);
+  const merged = [...new Set([...before, ...dates])].sort().slice(0, 730);
+  const added = merged.filter((d) => !before.has(d)).length;
+  l.availability.blocked = merged;
+  recordAudit({ actor: ownerId, role: 'host', action: 'host.calendar.imported', entity: 'hostListing', entityId: l.id, summary: `+${added} blocked dates from iCal` });
+  return { ok: true, added, totalBlocked: merged.length };
 }
 
 // Post-booking flight data — everything the traveller and support need after

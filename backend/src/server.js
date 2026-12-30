@@ -36,6 +36,7 @@ import {
   subscribeMembership, renewMembership, cancelMembership, spendAcu, creditAcu,
   createHostListing, listHostListings, hostEarnings,
   registerHost, updateHostListing, hostBookings, hostDashboard, updateHostPayout,
+  addHostReview, hostListingReviews, hostCalendarICS, importHostCalendarText,
   grantComplimentaryElite, compEliteCount, COMP_ELITE_LIMIT, usageStats,
   acuWallet, acuTransactions, aiCostReport, recordAiRequestCost,
   placeSearchDeposit, refundSearchDeposit, listSearchDeposits, convertDepositToBooking, applyDepositCreditToBooking, forfeitSearchDeposit, SEARCH_DEPOSIT_GBP,
@@ -6189,6 +6190,37 @@ app.get('/api/host/earnings', safe((req, res) => {
   const user = currentUser(req);
   if (!user) return res.status(401).json({ error: 'auth-required', message: 'Sign in to see your hosting earnings.' });
   res.json(hostEarnings(user.id));
+}));
+// Public: a property's guest reviews (ratings + comments), newest first.
+app.get('/api/host/listings/:id/reviews', safe((req, res) => {
+  res.json({ reviews: hostListingReviews(req.params.id) });
+}));
+// Guest leaves a review for a hosted stay they booked (1–5★, once per booking).
+app.post('/api/host/reviews', safe((req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required', message: 'Sign in to leave a review.' });
+  const { bookingId, listingId, rating, comment } = req.body || {};
+  const r = addHostReview({ bookingId, listingId: listingId || null, userId: user.id, rating, comment });
+  if (!r.ok) return res.status(400).json(r);
+  res.json(r);
+}));
+// iCal EXPORT — the host's blocked dates as a .ics feed (paste into Airbnb/etc.).
+app.get('/api/host/listings/:id/calendar.ics', safe((req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required' });
+  const r = hostCalendarICS(req.params.id, user.id);
+  if (!r.ok) return res.status(r.error === 'forbidden' ? 403 : 404).json(r);
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${r.filename}"`);
+  res.send(r.ics);
+}));
+// iCal IMPORT — block dates from a pasted .ics (text only; no server-side fetch).
+app.post('/api/host/listings/:id/calendar/import', safe((req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'auth-required' });
+  const r = importHostCalendarText(req.params.id, user.id, (req.body || {}).ics || '');
+  if (!r.ok) return res.status(r.error === 'forbidden' ? 403 : 400).json(r);
+  res.json(r);
 }));
 
 // ---- Disruption Agent: monitors booked flights, rebooks automatically ------
