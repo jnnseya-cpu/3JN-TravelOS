@@ -314,14 +314,15 @@ const STEPS = [
 ];
 
 const LOYALTY = [
-  ['Free', 'Pay per use', 'Book flights (2% fee) & hotels · pay with ACUs for AI search'],
-  ['Travel+', '£11.98/yr', 'Flat £4.99 flight fee · up to 5% off packages · up to 3% back'],
-  ['Travel+ Family', '£23.98/yr', 'Everything in Travel+ · up to 7% off · family perks'],
+  ['Free', 'Pay per use', 'Book flights & hotels · one flat 10% service charge · pay with ACUs for AI search'],
+  ['Travel+', 'Free', 'Flat £4.99 flight fee · up to 5% off packages · up to 3% back'],
+  ['Travel+ Family', 'Free', 'Everything in Travel+ · up to 7% off · family perks'],
 ];
 
-// Pricing model: pay-as-you-go is the headline (search costs 5-20 ACU; no
-// subscription), and membership is a cheap ONE-OFF ANNUAL fee (2× the old
-// monthly) that unlocks the perks and returns 10% as ACU. Monthly is gone.
+// Pricing model: pay-as-you-go (search costs 5–20 ACU; no subscription), one flat
+// 10% service charge on every booking, and membership is now FREE — joining a tier
+// costs nothing and simply unlocks the member perks. The card processing fee is
+// passed to the customer transparently at checkout.
 let membershipBilling = 'yearly';
 function payAsYouGoHTML() {
   return `<div class="card pad" style="grid-column:1/-1;margin-bottom:14px;border-color:rgba(201,168,106,0.4)">
@@ -333,21 +334,18 @@ function payAsYouGoHTML() {
       <button class="btn btn-gold" onclick="buyAcuFlow()">⚡ Top up ACU</button>
     </div>
   </div>
-  <div style="grid-column:1/-1;text-align:center;margin:4px 0 12px"><span class="muted" style="font-size:12.5px">Travel often? A one-off yearly membership unlocks no-markup flights (just a small flat booking fee), priority &amp; savings — and returns 10% as ACU:</span></div>`;
+  <div style="grid-column:1/-1;text-align:center;margin:4px 0 12px"><span class="muted" style="font-size:12.5px">Travel often? <strong>Membership is free</strong> — join a tier at no cost to unlock no-markup member flights, priority &amp; package savings:</span></div>`;
 }
 function tierCardsHTML() {
   return payAsYouGoHTML() + TIERS.map((t) => {
-    const yearNum = Math.round(t.priceNum * 2 * 100) / 100;       // annual one-off = 2× old monthly
-    const acu = Math.round(yearNum * 0.10 * 100);                  // 10% back as ACU (£1 = 100 ACU)
     return `<div class="card tier ${t.feature ? 'feature' : ''}">
       ${t.feature ? `<span class="badge-top">${t.badge}</span>` : ''}
       <div class="save-chip">${t.save}</div>
       <h3>${t.name}</h3>
-      <div class="price">£${yearNum.toLocaleString(undefined, { minimumFractionDigits: 2 })}<span> /year</span></div>
-      <div class="muted" style="font-size:11.5px;margin:-4px 0 8px">one-off annual · no monthly charge</div>
-      <div class="acu-fund">⚡ ${acu.toLocaleString()} ACU back on joining<br><span class="muted">10% of your fee · £1 = 100 ACU · plus member perks below</span></div>
+      <div class="price">Free<span> · no charge</span></div>
+      <div class="muted" style="font-size:11.5px;margin:-4px 0 8px">free to join · no monthly or annual fee</div>
       <ul>${t.benefits.map((b) => `<li>${b}</li>`).join('')}</ul>
-      <button class="btn ${t.feature ? 'btn-gold' : 'btn-ghost'} btn-block" onclick="selectTier('${t.key}')">Join ${t.name.split(' ').pop()} · yearly</button>
+      <button class="btn ${t.feature ? 'btn-gold' : 'btn-ghost'} btn-block" onclick="selectTier('${t.key}')">Join ${t.name.split(' ').pop()} · free</button>
     </div>`;
   }).join('');
 }
@@ -383,7 +381,7 @@ window.selectTier = async (key) => {
   // Live mode: a paid plan opens Stripe Checkout; the webhook activates it.
   if (data.checkout) { toast('💳 Opening secure checkout…'); window.location.href = data.checkout; return; }
   if (data.user) setUser(data.user);
-  toast(`✓ ${data.user?.membership?.name} active — ${(data.acuCredited || 0).toLocaleString()} ACU funded. Renews ${membershipBilling === 'yearly' ? 'yearly' : 'monthly'}.`);
+  toast(`✓ ${data.user?.membership?.name} active — free. Enjoy your member perks: no-markup flights, package savings and Travel Credit.`);
 };
 
 // ---- Boot -----------------------------------------------------------------
@@ -930,9 +928,9 @@ function renderTopup(data) {
     <div class="kv" style="max-width:280px;margin:10px auto"><span>Balance</span><span>${(data.balance || 0).toLocaleString()} ACU</span></div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:8px">
       <button class="btn btn-gold" onclick="buyAcuFlow()">Top up ACUs</button>
-      ${data.isMember ? '<button class="btn btn-ghost" onclick="renewMembership()">Renew plan (+ACU)</button>' : '<button class="btn btn-ghost" data-nav="membership">Join a plan (10% funds ACU)</button>'}
+      ${data.isMember ? '' : '<button class="btn btn-ghost" data-nav="membership">Join free — member perks</button>'}
     </div>
-    <p class="muted" style="font-size:12px;margin-top:12px">£1 = 100 ACU. Members auto-fund ACUs from 10% of their subscription each month.</p>
+    <p class="muted" style="font-size:12px;margin-top:12px">£1 = 100 ACU. Top up any time — you pay only for the AI searches you run.</p>
   </div>`;
 }
 window.runFreeSearch = () => { const sel = $('#tierSelect'); if (sel) sel.value = 'free'; runPlan(); };
@@ -1308,7 +1306,7 @@ function renderOptions(data) {
   const onDate = intent?.dates?.checkIn ? ` on ${esc(intent.dates.checkIn)}` : '';
   const optionsBlock = hasOptions
     ? `<div class="section-head left" style="margin-bottom:10px"><h2 style="font-size:24px">Your package options</h2>
-      <p>Recommended: <strong style="color:var(--gold)">${data.packages.recommendedTier}</strong> · Cheapest: <strong>${data.packages.cheapestTier}</strong>. ${(data.packages.options || []).some((o) => o.pricing?.feeBakedIn) ? 'Package prices include every fee — the full all-in price is shown before you pay (this is the price, not a meals-included board basis). Flights-only carry a small 2% service fee (min £4.99, capped at £15).' : 'Every fee is shown openly in the breakdown — a 2% service fee on flights-only (min £4.99, capped at £15), 10% on packages.'}</p></div>
+      <p>Recommended: <strong style="color:var(--gold)">${data.packages.recommendedTier}</strong> · Cheapest: <strong>${data.packages.cheapestTier}</strong>. ${(data.packages.options || []).some((o) => o.pricing?.feeBakedIn) ? 'Package prices include every fee — the full all-in price is shown before you pay (this is the price, not a meals-included board basis). A flat 10% service charge applies (min £4.99 on flights).' : 'Every fee is shown openly in the breakdown — one flat 10% service charge on every booking (min £4.99 on flights). The card processing fee is shown at checkout.'}</p></div>
     <div class="opt-grid">${opts}</div>`
     : `<div class="card pad center" style="margin-top:8px">
         <div style="font-size:34px;margin-bottom:6px">🧭</div>
@@ -4021,7 +4019,7 @@ async function renderAdmin() {
                 <div class="kv"><span>Target: ${profit.targetMarginPct}% margin needs revenue ≥</span><span>${usd(profit.targetRevenueForMarginUSD)} ${profit.hitsTargetMargin ? '🟢' : '⚠️'}</span></div>
               </div>`;
             })()}
-            <div class="muted" style="font-size:11px;margin-top:6px">TRUE net = revenue − AI − Stripe − infra − overhead. Stripe fees hit the WHOLE amount charged (the full ticket), not just our margin. Tune rates via env: STRIPE_FEE_PCT, INFRA_COST_PER_TXN_USD, INFRA_MONTHLY_USD, OVERHEAD_MONTHLY_USD, TARGET_MARGIN_PCT. Supplier gross (host 90% etc.) is excluded — this is 3JN's income only.</div>
+            <div class="muted" style="font-size:11px;margin-top:6px">TRUE net = revenue − AI − Stripe − infra − overhead. Stripe fees hit the WHOLE amount charged (the full ticket), not just our margin. Tune rates via env: STRIPE_FEE_PCT, INFRA_COST_PER_TXN_USD, INFRA_MONTHLY_USD, OVERHEAD_MONTHLY_USD, TARGET_MARGIN_PCT. Supplier gross (host keeps 100% etc.) is excluded — this is 3JN's income only.</div>
           </div>`;
         })() : ''}
         ${profit?.marginTotals ? (() => {
@@ -6845,7 +6843,7 @@ window.provisionTest = async () => {
 // Per-account meta: email wins over role (the host is a consumer WITH hosting
 // power). Blurbs state the ACCOUNT'S AUTHORITY — what this account decides.
 const DEMO_ACCOUNT_META = {
-  'host@3jntravel.com': { icon: '🏠', label: 'Property Host', view: 'hosting', blurb: 'RUNS a live listing: The Palm Residence, Dubai Marina (approved, 12 photos) — full-page dashboard: set nightly price, pause/publish, publish new properties, see reservations & 90% payouts' },
+  'host@3jntravel.com': { icon: '🏠', label: 'Property Host', view: 'hosting', blurb: 'RUNS a live listing: The Palm Residence, Dubai Marina (approved, 12 photos) — full-page dashboard: set nightly price, pause/publish, publish new properties, see reservations & 100% payouts (hosting is free)' },
 };
 const DEMO_ROLE_META = {
   admin: { icon: '🛡', label: 'Platform Admin', view: 'admin', blurb: 'RULES the platform: all 3JN income & AI-margin panels · approves/suspends vendors, influencers & host listings · sees every user, booking & support ticket · 10,500 ACU, Elite' },
@@ -6972,7 +6970,7 @@ const CONTENT = {
   },
   terms: {
     title: '📜 Terms of Use',
-    body: `<p class="muted">3JN Travel OS finds and packages travel from verified third-party suppliers with transparent fees, always shown before you pay: <strong>flights-only</strong> carry a small <strong>2%</strong> service fee (min £4.99, capped at £15; a <strong>flat £4.99 for Travel+ members</strong> — no % markup); <strong>packages</strong> carry a transparent <strong>10%</strong>. The price you book is fixed in your booking terms and protected from fare increases and currency movement until you travel. We charge no interest on instalments; a small, transparent pay-monthly fee applies and is always shown before you pay. Refunds and changes are processed where commercially and legally possible, subject to each supplier's fare/rate rules. Full terms at <strong>info@3jntravel.com</strong>.</p>`,
+    body: `<p class="muted">3JN Travel OS finds and packages travel from verified third-party suppliers with transparent fees, always shown before you pay: a single, flat <strong>10% service charge</strong> on every booking — flights, hotels, packages and hosted stays alike (a floor of £4.99 applies on flights; Travel+ members pay a reduced <strong>flat £4.99</strong> flight fee). Membership is <strong>free</strong>. Hosting on 3JN is <strong>free for hosts</strong> — the host keeps 100% of their rate and the guest pays the 10% service charge. The card <strong>payment processing fee</strong> is passed through transparently and shown on every payment. The price you book is fixed in your booking terms and protected from fare increases and currency movement until you travel. We charge no interest on instalments; a small, transparent pay-monthly fee applies and is always shown before you pay. Refunds and changes are processed where commercially and legally possible, subject to each supplier's fare/rate rules. Full terms at <strong>info@3jntravel.com</strong>.</p>`,
   },
   support: {
     title: '🛟 Support — before, during & after your trip',
@@ -7636,7 +7634,7 @@ async function renderHosting() {
   if (!state.user) {
     out.innerHTML = `<div class="card pad center">
       <h3 style="margin:0 0 8px">Sign in to start hosting</h3>
-      <p class="muted" style="max-width:520px;margin:0 auto 14px">Register once, publish your property with photos, pass AI verification + admin review, and it sells inside 3JN packages next to hotels. You keep <strong>90%</strong> of every stay.</p>
+      <p class="muted" style="max-width:520px;margin:0 auto 14px">Register once, publish your property with photos, pass AI verification + admin review, and it sells inside 3JN packages next to hotels. <strong>Hosting is 100% free</strong> — you keep <strong>every penny</strong> of your rate; the guest pays a flat 10% service charge. No listing fees, no host commission.</p>
       <button class="btn btn-gold" onclick="openAuth()">Sign in / Create account</button></div>`;
     return;
   }
@@ -7648,9 +7646,9 @@ async function renderHosting() {
     out.innerHTML = `<div class="card pad" style="max-width:560px;margin:0 auto">
       <span class="eyebrow">Step 1 of 2 · Register as a host</span>
       <h3 style="margin:6px 0">Open your Host Dashboard</h3>
-      <p class="muted" style="font-size:13px">One registration unlocks everything: publish properties, set your prices, pause or resume listings, manage bookings and payouts. You keep <strong>90%</strong> of every stay; 3JN keeps 10%.</p>
+      <p class="muted" style="font-size:13px">One registration unlocks everything: publish properties, set your prices, pause or resume listings, manage bookings and payouts. <strong>Hosting is free — you keep 100%</strong> of every stay; the guest pays the flat 10% service charge.</p>
       <div class="field" style="margin-top:12px"><label>Host display name (shown to guests)</label><input class="in" id="hostRegName" value="${esc(state.user.name || '')}" /></div>
-      <div class="field" style="margin-top:10px"><label>Payout method — where we send your 90%</label>
+      <div class="field" style="margin-top:10px"><label>Payout method — where we send your 100%</label>
         <select class="in" id="hostRegPayout" onchange="hostPayoutFields(this.value)"><option>Bank transfer</option><option>PayPal</option><option value="BitriPay wallet" disabled>BitriPay wallet — coming soon</option></select></div>
       <div class="muted" style="font-size:11px;margin-top:4px">Payouts run on Stripe (bank transfer) or PayPal today. BitriPay wallet unlocks the day BitriPay launches.</div>
       <div id="hostPayoutFields">${payoutFieldsHTML('Bank transfer')}</div>

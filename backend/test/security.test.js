@@ -10,6 +10,7 @@ import { parseIntent } from '../src/intent.js';
 import { plan } from '../src/planner.js';
 import { createPaymentLink, createUser } from '../src/store.js';
 import { issueSessionToken, verifySessionToken } from '../src/session.js';
+import { processingFeeMinor } from '../../shared/constants.js';
 
 let server, base;
 test('boot', async () => {
@@ -139,6 +140,23 @@ test('PII encryption uses a per-record salt (v2) and still decrypts legacy v1', 
   // A tampered v2 blob fails closed (returns the raw value, never throws).
   assert.equal(pii.decField('enc:v2:' + Buffer.from('garbage').toString('base64')), 'enc:v2:' + Buffer.from('garbage').toString('base64'));
   delete process.env.DATA_ENCRYPTION_KEY;
+});
+
+// ---- Payment processing fee: grossed up so the business nets the base ---------
+test('processingFeeMinor grosses up so the net after the processor cut ≥ base', () => {
+  assert.equal(processingFeeMinor(0), 0, 'no base → no fee');
+  assert.equal(processingFeeMinor(-5), 0, 'negative base → no fee');
+  for (const base of [1000, 5000, 42000, 250000]) {
+    const fee = processingFeeMinor(base, { pct: 0.029, fixedMinor: 25 });
+    assert.ok(fee > 0, `a positive base carries a fee (base ${base})`);
+    // After the processor takes 2.9% + 25 of the WHOLE charged amount, the net
+    // left must be at least the base (that is the whole point of the gross-up).
+    const total = base + fee;
+    const net = total - (total * 0.029 + 25);
+    assert.ok(net >= base - 1, `net ${net.toFixed(0)} ≥ base ${base} (fee ${fee})`);
+    // ...and it isn't wildly over-charged (within ~1 minor unit of exact).
+    assert.ok(net <= base + 1.5, `net ${net.toFixed(0)} not far above base ${base}`);
+  }
 });
 
 test('teardown', async () => { await new Promise((r) => server.close(r)); });

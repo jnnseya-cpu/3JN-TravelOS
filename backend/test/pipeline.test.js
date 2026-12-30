@@ -1232,28 +1232,28 @@ test('AI cost optimisation guarantees the 66% minimum saving floor', () => {
   assert.ok(c.optimizedUSD <= c.baselineUSD * (1 - MIN_AI_COST_SAVING) + 1e-9);
 });
 
-test('membership: 20% of the subscription auto-funds ACUs at £1 = 100 ACU', () => {
-  // Allocation rule holds for every tier (10% of the fee funds AI — matches the card).
+test('membership: joining is FREE, non-lapsing, grants the perk discount but no paid-ACU fund', () => {
+  // Every tier is free now (no fee → no 10%-of-fee ACU fund).
   for (const t of MEMBERSHIP_TIERS) {
-    assert.equal(t.acuPerMonth, Math.round(t.pricePerMonth * 0.10 * ACU_PER_GBP));
+    assert.equal(t.pricePerMonth, 0);
+    assert.equal(t.acuPerMonth, 0);
   }
   const u = createUser({ name: 'MemTest' });
   assert.equal(u.acuBalance, 50, 'new users get a 50 ACU starter to try searches');
   assert.equal(u.membership, null);
 
-  const sub = subscribeMembership(u.id, 'family'); // monthly £11.99 -> 120 ACU (10%)
+  const sub = subscribeMembership(u.id, 'family'); // FREE — no charge, no funded ACU
   assert.equal(sub.ok, true);
-  assert.equal(sub.acuCredited, 120);
-  assert.equal(sub.user.acuBalance, 170, '50 starter + 120 funded');
+  assert.equal(sub.acuCredited, 0, 'free membership funds no ACU (ACU is bought separately)');
+  assert.equal(sub.user.acuBalance, 50, 'balance unchanged — no fee to return 10% of');
   assert.equal(sub.user.membership.active, true);
+  assert.equal(sub.user.membership.complimentary, true, 'free membership is complimentary (never lapses)');
 
-  // Renewing BEFORE the period elapses is refused (anti-abuse: no free ACU loop).
-  assert.equal(renewMembership(u.id).ok, false, 'early renewal refused');
-  // Each billing period re-funds the allocation once the period has rolled over.
-  getUserById(u.id).membership.renewsAt = new Date(Date.now() - 1000).toISOString();
+  // A free/complimentary membership never needs renewal → renew is a no-op success.
   const ren = renewMembership(u.id);
-  assert.equal(ren.acuCredited, 120);
-  assert.equal(ren.user.acuBalance, 290);
+  assert.equal(ren.ok, true);
+  assert.equal(ren.acuCredited, 0);
+  assert.equal(ren.user.acuBalance, 50, 'no free-ACU minting via renew');
 });
 
 test('ACU: hard block at insufficient balance, top-ups priced at £1 = 100 ACU', () => {
@@ -1784,7 +1784,7 @@ test('stays carry name + address so travellers can verify them online', () => {
   assert.ok(community.details.address, 'hosted stay also has an address');
 });
 
-test('host marketplace: earnings pay the host 90%, 3JN keeps 10%', () => {
+test('host marketplace: hosting is FREE — the host keeps 100%, the guest pays the service charge', () => {
   const host = createUser({ name: 'Omar Host', email: 'omar.host@example.com' });
   registerHost(host.id, { displayName: 'Omar', payout: { accountHolder: 'Omar H', accountNumber: 'GB29NWBK60161331926819', bankName: 'HSBC' } });
   // $20/night — deterministically the cheapest reliable stay in Dubai.
@@ -1804,8 +1804,8 @@ test('host marketplace: earnings pay the host 90%, 3JN keeps 10%', () => {
   const earn = hostEarnings(host.id);
   assert.equal(earn.rows.length, 1, 'the stay is on the host ledger');
   assert.ok(earn.totals.netUSD > 0);
-  assert.ok(Math.abs(earn.totals.grossUSD - earn.totals.netUSD - earn.totals.commissionUSD) < 0.02);
-  assert.ok(Math.abs(earn.totals.commissionUSD / earn.totals.grossUSD - 0.10) < 0.001, '10% commission');
+  assert.equal(earn.totals.commissionUSD, 0, 'hosting is free — 3JN takes nothing from the host');
+  assert.ok(Math.abs(earn.totals.netUSD - earn.totals.grossUSD) < 0.02, 'host keeps 100% of their rate');
   assert.ok(earn.listings >= 1);
 });
 
@@ -2163,7 +2163,7 @@ test('board basis: "all inclusive" reprices and relabels the stay', () => {
 import { notifyHostsOfBooking, backfillProfileFromLead, syncHostReliabilityFromReviews, osIntegrationMap } from '../src/store.js';
 import { submitReview } from '../src/reviews.js';
 
-test('synapse: booking a hosted stay notifies the host with their 90% payout', () => {
+test('synapse: booking a hosted stay notifies the host with their 100% payout', () => {
   const host = createUser({ name: 'Syn Host', email: 'syn.host@example.com' });
   registerHost(host.id, { displayName: 'Syn', payout: { accountHolder: 'Syn H', accountNumber: 'GB29NWBK60161331926819', bankName: 'Barclays' } });
   const pics = Array.from({ length: 10 }, (_, i) => `https://p.example.com/s/${i}.jpg`);
@@ -2176,7 +2176,7 @@ test('synapse: booking a hosted stay notifies the host with their 90% payout', (
   const b = createBooking({ quoteId: q.id, option: opt, instalment: null, userId: guest.id });
   assert.equal(notifyHostsOfBooking(b), 1);
   const notes = listNotifications(host.id);
-  assert.ok(notes.some((n) => /New reservation/.test(n.title) && /90%/.test(n.body)));
+  assert.ok(notes.some((n) => /New reservation/.test(n.title) && /100%/.test(n.body)));
 });
 
 test('synapse: checkout details backfill the Master Travel Profile (never overwrite)', () => {
@@ -4982,10 +4982,10 @@ test('the Nottingham→Brussels test query plans end-to-end with realistic econo
 });
 
 test('market benchmark: sell price mirrors checkout math and verdicts are honest', () => {
-  // £100 raw fare under the tiered take-rate: + flat £4.99 flight fee (~$6.32)
-  // + Duffel pass-through (£2.20 order + 1%) — NOT 10%.
+  // £100 raw fare under the UNIFIED flat 10% service charge: + $10 fee (10%)
+  // + Duffel pass-through (£2.20 order + 1%).
   const sell = sellPriceUSD(100);
-  assert.ok(sell > 108 && sell < 113, `raw $100 sells ~$110 flights-only (got $${sell})`);
+  assert.ok(sell > 112 && sell < 116, `raw $100 sells ~$114 flights-only at 10% (got $${sell})`);
   // Verdicts in GBP.
   assert.equal(benchmarkVerdict(95, 100).verdict, 'unbeatable');
   assert.equal(benchmarkVerdict(100, 100).verdict, 'unbeatable');
@@ -5480,25 +5480,23 @@ test('Aviasales market fares normalise with carrier names, stops and honest sour
 import { FLIGHT_ONLY_FEE_GBP as FEE_GBP, FLIGHT_ONLY_PARTNER_SHARE as PARTNER_SHARE } from '../../shared/constants.js';
 import { flightOnlySplit } from '../src/vendors.js';
 
-test('tiered take-rate: flights-only pays the flat fee, members pay a small flat fee, packages keep 10%', () => {
-  // Flights-only, guest: flat £4.99 (~$6.32), never 10%.
+test('unified service charge: flights-only pays a flat 10% (floored), members keep a small flat fee, packages 10%', () => {
+  // Flights-only, guest: the UNIFIED flat 10% service charge, never below the £4.99 floor.
   const r1 = plan({ text: 'Flights only to Barcelona from London, 1 adult, 2026-09-10 to 2026-09-14', context: GB, user: null, searchTier: 'smart' });
   assert.equal(r1.stage, 'options');
   const opt = r1.packages.options[0];
   assert.ok(opt.components.every((c) => c.type === 'flight'), 'flights-only basket');
   assert.equal(opt.pricing.feeModel, 'flight-service-fee');
   assert.match(opt.pricing.feeLabel, /service fee/);
-  // COMPETITIVE HOOK: never below the £4.99 floor, and it always COVERS the card
-  // fee on the whole charge (break-even — never a loss), but no longer DOUBLES it
-  // (the old 100% margin made bare flights ~6.5% and uncompetitive).
   const feeUSD = opt.pricing.lines.commissionUSD;
   const flightUSD = opt.pricing.lines.suppliersUSD; // flights-only → suppliers = the fare
   assert.ok(feeUSD >= 4.99 / 0.79 - 0.02, 'never below the £4.99 floor');
+  // Flat 10%: the fee is the greater of 10% of the fare and the floor (auto-margin
+  // only raises it on a tiny fare, where 10% is below the floor anyway).
+  const expectedUSD = Math.max(4.99 / 0.79, flightUSD * 0.10);
+  assert.ok(feeUSD >= expectedUSD - 0.6 && feeUSD <= expectedUSD + 1.5, `flights carry the flat 10% service charge (got $${feeUSD.toFixed(2)}, expected ~$${expectedUSD.toFixed(2)})`);
   const cardFeeUSD = 0.029 * (flightUSD + feeUSD) + 0.25;
-  assert.ok(feeUSD >= cardFeeUSD - 0.6, `fee covers the card fee — never a loss (got $${feeUSD.toFixed(2)})`);
-  const floorUSD = 4.99 / 0.79;
-  const atFloor = Math.abs(feeUSD - floorUSD) < 0.05;
-  assert.ok(atFloor || feeUSD < 2 * cardFeeUSD + 0.6, `fee no longer doubles the card fee — competitive (got $${feeUSD.toFixed(2)})`);
+  assert.ok(feeUSD >= cardFeeUSD - 0.6, `fee still covers the card cost — never a loss (got $${feeUSD.toFixed(2)})`);
   // Same trip WITH a hotel: the classic 10% commission applies.
   const r2 = plan({ text: 'Flights and hotel to Barcelona from London, 1 adult, 2026-09-10 to 2026-09-14', context: GB, user: null, searchTier: 'smart' });
   const opt2 = r2.packages.options[0];
@@ -6292,23 +6290,22 @@ test('flights-only: an explicit "only" drops a loosely-triggered stay + keeps th
 });
 
 // ---- Flights-only fee: the competitive near-free hook (break-even, never a loss) ----
-test('flights-only fee: break-even hook — covers card cost, never doubles it, never caps below cost', () => {
+test('flights-only fee: flat 10% service charge — floored at £4.99, no upper cap, never below cost', () => {
   const cur = { code: 'GBP', symbol: '£', rateFromUSD: 0.79 };
   const feeGbp = (fareGbp) => priceBreakdown({ componentsUSD: fareGbp / 0.79, marketRefUSD: fareGbp / 0.79 * 1.2, currency: cur, flightsOnly: true }).local.commission;
-  // Never below the £4.99 floor.
-  assert.ok(feeGbp(80) >= 4.99 - 0.02, 'never below the £4.99 floor');
-  // Grows with the fare (card cost scales), and on a big fare rises above £15 — the
-  // £15 cap must never force a LOSS on a long-haul where the card fee alone tops £15.
+  // A tiny fare is held at the £4.99 floor (10% of £30 = £3 < floor).
+  assert.ok(Math.abs(feeGbp(30) - 4.99) < 0.1, 'tiny fare held at the £4.99 floor');
+  // Grows with the fare, and with NO cap it rises freely past £15 on a long-haul.
   assert.ok(feeGbp(1500) > feeGbp(450), 'the fee grows with the fare');
-  assert.ok(feeGbp(1500) > 15, 'on a long-haul the fee rises past £15 to cover the card cost (no loss)');
-  // BREAK-EVEN HOOK: the fee COVERS the worst-case card fee on the whole amount
-  // charged (never a loss), but no longer DOUBLES it — that 100% margin made bare
-  // flights ~6.5% and uncompetitive. Flights are the hook; margin lives in packages.
+  assert.ok(feeGbp(1500) > 15, 'no £15 cap — the flat % applies on any fare');
+  // FLAT 10%: above the floor the fee is 10% of the fare (auto-margin only lifts it
+  // on a tiny fare, where 10% is below the floor anyway, so it never applies here).
   for (const fare of [80, 450, 1500, 3000]) {
     const fee = feeGbp(fare);
+    const expected = Math.max(4.99, fare * 0.10);
+    assert.ok(Math.abs(fee - expected) < 0.7, `£${fare}: flat 10% service charge £${fee.toFixed(2)} ≈ £${expected.toFixed(2)}`);
     const cardFeeGbp = 0.029 * (fare + fee) + 0.25 * 0.79; // worst-case card fee, GBP
-    assert.ok(fee >= cardFeeGbp - 0.6, `£${fare}: fee £${fee.toFixed(2)} covers the card fee £${cardFeeGbp.toFixed(2)} (no loss)`);
-    assert.ok(fee < 2 * cardFeeGbp + 0.6, `£${fare}: fee £${fee.toFixed(2)} no longer doubles the card fee (competitive)`);
+    assert.ok(fee >= cardFeeGbp - 0.6, `£${fare}: fee £${fee.toFixed(2)} still covers the card cost (no loss)`);
   }
   // Members get a DEEP discount but never a BELOW-COST fee. On a small fare they
   // pay the flat £4.99 (it already clears the card cost); on a large fare the fee

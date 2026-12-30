@@ -5002,6 +5002,10 @@ app.post('/api/pay/stripe/webhook', safe(async (req, res) => {
   if (event.type === 'checkout.session.completed') {
     const meta = event.data?.object?.metadata || {};
     const amountMinor = event.data?.object?.amount_total || 0;
+    // The customer paid base + processing fee; BOOKINGS must record the BASE
+    // (pre-fee) amount so payments reconcile against the quoted price. The fee is
+    // the processor cost passed through, not part of the booking total.
+    const baseMinor = meta.baseAmountMinor != null && meta.baseAmountMinor !== '' ? Number(meta.baseAmountMinor) : amountMinor;
     // IDEMPOTENCY: Stripe delivers this event at-least-once and redelivers on any
     // retry. The ACU / membership / deposit branches credit a wallet directly, so
     // they must fire ONCE per event id — otherwise a legitimate redelivery would
@@ -5052,8 +5056,8 @@ app.post('/api/pay/stripe/webhook', safe(async (req, res) => {
       }
     } else if (meta.bookingId && String(meta.bookingId).startsWith('qr_')) {
       // A confirmed exact-quote was paid.
-      markQuoteRequestPaid(meta.bookingId, { amount: amountMinor / 100, gateway: 'stripe', reference: event.data?.object?.id });
-      if (meta.userId) pushNotification(meta.userId, { type: 'success', icon: '💳', title: 'Payment received', body: `Your ${(amountMinor / 100).toFixed(2)} payment is confirmed — your trip is booked at the exact quoted price.` });
+      markQuoteRequestPaid(meta.bookingId, { amount: baseMinor / 100, gateway: 'stripe', reference: event.data?.object?.id });
+      if (meta.userId) pushNotification(meta.userId, { type: 'success', icon: '💳', title: 'Payment received', body: `Your ${(baseMinor / 100).toFixed(2)} payment is confirmed — your trip is booked at the exact quoted price.` });
     } else if (meta.bookingId) {
       const paymentIntent = event.data?.object?.payment_intent || null;
       // An instalment payment (routed here by /api/book/:id/pay in live mode)
@@ -5063,7 +5067,7 @@ app.post('/api/pay/stripe/webhook', safe(async (req, res) => {
       const instalmentIndex = meta.instalmentIndex != null && meta.instalmentIndex !== '' ? Number(meta.instalmentIndex) : null;
       const paymentType = Number.isInteger(instalmentIndex) ? 'instalment' : 'stripe-checkout';
       const wbPaymentsBefore = (getBooking(meta.bookingId)?.payments || []).length;
-      const booking = recordPayment(meta.bookingId, { type: paymentType, amount: amountMinor / 100, gateway: 'stripe', reference: event.data?.object?.id, paymentIntent, ...(Number.isInteger(instalmentIndex) ? { index: instalmentIndex } : {}) });
+      const booking = recordPayment(meta.bookingId, { type: paymentType, amount: baseMinor / 100, gateway: 'stripe', reference: event.data?.object?.id, paymentIntent, ...(Number.isInteger(instalmentIndex) ? { index: instalmentIndex } : {}) });
       // Only a genuinely-new payment drives fulfilment — a redelivered event
       // dedups in recordPayment and must NOT re-attempt to book the offer.
       const wbNewlyRecorded = !!booking && (booking.payments || []).length > wbPaymentsBefore;
@@ -5073,7 +5077,7 @@ app.post('/api/pay/stripe/webhook', safe(async (req, res) => {
       // Store the PaymentIntent so a failed ticketing can actually refund it.
       if (booking && paymentIntent) booking.stripePaymentIntent = paymentIntent;
       if (booking && meta.userId) {
-        pushNotification(meta.userId, { type: 'success', icon: '💳', title: 'Payment received', body: `Card payment of ${(amountMinor / 100).toFixed(2)} confirmed via Stripe — your booking is secured.` });
+        pushNotification(meta.userId, { type: 'success', icon: '💳', title: 'Payment received', body: `Card payment of ${(baseMinor / 100).toFixed(2)} confirmed via Stripe — your booking is secured.` });
       }
       // CURATED DEAL: route to the Ops Fulfilment Desk (team books the real
       // supplier — manual now, API-ready later) ONLY when the fare is paid IN
