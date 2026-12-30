@@ -221,7 +221,7 @@ function valueSectionHtml(dh) {
 // Persistent internal-link footer on EVERY post — hub pages + more guides. Dense
 // internal linking is the on-site lever we control (topical authority, crawl
 // depth, PageRank flow). Shared by destination and feature posts alike.
-const PILLAR_FOOTER = '<hr style="border:none;border-top:1px solid rgba(255,255,255,.08);margin:20px 0 12px"><p class="muted" style="font-size:12.5px"><strong>Explore 3JN Travel OS:</strong> <a href="/planner">AI trip planner</a> · <a href="/marketplace">Destination marketplace</a> · <a href="/visaos">VisaOS approval check</a> · <a href="/membership">Pay-monthly membership</a> · <a href="/how-it-works">How it works</a> · <a href="/deals">Ready-to-book deals</a> · <a href="/blog">More travel guides</a></p>';
+const PILLAR_FOOTER = '<hr style="border:none;border-top:1px solid rgba(255,255,255,.08);margin:20px 0 12px"><p class="muted" style="font-size:12.5px"><strong>Explore 3JN Travel OS:</strong> <a href="/planner">AI trip planner</a> · <a href="/marketplace">Destination marketplace</a> · <a href="/visaos">VisaOS approval check</a> · <a href="/membership">Free membership</a> · <a href="/how-it-works">How it works</a> · <a href="/deals">Ready-to-book deals</a> · <a href="/blog">More travel guides</a></p>';
 
 // A trust/why block shared by every angle — grounded in real destFacts, not
 // keyword filler. This is the "authenticity over SEO tricks" lesson applied:
