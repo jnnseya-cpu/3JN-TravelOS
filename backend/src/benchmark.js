@@ -42,11 +42,13 @@ export function compareLinks({ origin, dest, depart, ret }) {
 }
 
 // Customer sell price from a raw live fare — the SAME math the checkout uses
-// for a flights-only booking under the tiered take-rate: a 2% service fee
-// (floored at £4.99, capped at £15) + the Duffel pass-through. The benchmark
+// for a flights-only booking under the UNIFIED flat service charge: a flat 10%
+// fee (floored at £4.99, NO upper cap) + the Duffel pass-through. The benchmark
 // tests the price a customer actually pays, never a fantasy raw fare.
 export function sellPriceUSD(rawUSD) {
-  const serviceFeeUSD = Math.min(FLIGHT_ONLY_FEE_CAP_GBP / GBP_PER_USD, Math.max(FLIGHT_ONLY_FEE_GBP / GBP_PER_USD, rawUSD * FLIGHT_ONLY_FEE_RATE));
+  // Flat % with a floor; a 0 cap means "no cap" (the flat % applies on any fare).
+  const capUSD = FLIGHT_ONLY_FEE_CAP_GBP > 0 ? FLIGHT_ONLY_FEE_CAP_GBP / GBP_PER_USD : Infinity;
+  const serviceFeeUSD = Math.min(capUSD, Math.max(FLIGHT_ONLY_FEE_GBP / GBP_PER_USD, rawUSD * FLIGHT_ONLY_FEE_RATE));
   // Duffel's 1% rides the FLIGHT order value (the fare), not our fee.
   const fees = duffelOrderFeesUSD({ orderValueUSD: rawUSD });
   return Math.round((rawUSD + serviceFeeUSD + fees.totalUSD) * 100) / 100;

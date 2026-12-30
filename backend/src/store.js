@@ -1586,23 +1586,30 @@ export function subscribeMembership(userId, tierKey, billing = 'monthly') {
   if (!u || !plan) return { ok: false, error: 'invalid-tier' };
   const now = Date.now();
   const yearly = billing === 'yearly';
-  // A year funds the full 12 months of ACU up front; monthly funds one month.
-  const acuCredited = yearly ? (plan.acuPerYear || plan.acuPerMonth * 12) : plan.acuPerMonth;
+  const price = yearly ? plan.pricePerYear : plan.pricePerMonth;
+  // FREE MEMBERSHIP: there is no longer a monthly/annual fee. A free plan is
+  // recorded as COMPLIMENTARY (never lapses on payment — membershipCurrent treats
+  // it as always current) and funds NO auto-ACU (there is no fee to return 10% of;
+  // ACU is bought separately). A legacy PAID plan (price > 0, if ever reintroduced)
+  // keeps the original period + ACU-funding behaviour.
+  const isFree = !(price > 0);
+  const acuCredited = isFree ? 0 : (yearly ? (plan.acuPerYear || plan.acuPerMonth * 12) : plan.acuPerMonth);
   u.membership = {
     tier: plan.key,
     name: plan.name,
     billing: yearly ? 'yearly' : 'monthly',
-    price: yearly ? plan.pricePerYear : plan.pricePerMonth,
+    price,
     pricePerMonth: plan.pricePerMonth,
     pricePerYear: plan.pricePerYear,
     acuPerMonth: plan.acuPerMonth,
-    acuPerYear: plan.acuPerYear || plan.acuPerMonth * 2, // persist so renewal grants the correct annual ACU
+    acuPerYear: plan.acuPerYear || plan.acuPerMonth * 2,
     active: true,
+    complimentary: isFree, // free tier → benefits never lapse on (non-existent) payment
     startedAt: new Date(now).toISOString(),
-    renewsAt: new Date(now + (yearly ? YEAR_MS : PERIOD_MS)).toISOString(),
+    renewsAt: new Date(now + (isFree ? YEAR_MS * 100 : (yearly ? YEAR_MS : PERIOD_MS))).toISOString(),
   };
-  creditAcu(userId, acuCredited, `membership:${plan.key}:${yearly ? 'annual' : 'initial'}`);
-  recordAudit({ actor: userId, role: u.role, action: 'membership.subscribed', entity: 'membership', entityId: userId, summary: `${plan.name} · ${yearly ? 'yearly' : 'monthly'} · +${acuCredited} ACU` });
+  if (acuCredited > 0) creditAcu(userId, acuCredited, `membership:${plan.key}:${yearly ? 'annual' : 'initial'}`);
+  recordAudit({ actor: userId, role: u.role, action: 'membership.subscribed', entity: 'membership', entityId: userId, summary: `${plan.name} · ${isFree ? 'free' : (yearly ? 'yearly' : 'monthly')}${acuCredited > 0 ? ` · +${acuCredited} ACU` : ''}` });
   return { ok: true, user: publicUser(u), acuCredited };
 }
 
@@ -1611,6 +1618,9 @@ export function subscribeMembership(userId, tierKey, billing = 'monthly') {
 export function renewMembership(userId) {
   const u = db.users.get(userId);
   if (!u || !u.membership?.active) return { ok: false, error: 'no-active-membership' };
+  // FREE/COMPLIMENTARY membership never expires and has no fee → renewal is a
+  // no-op success (nothing to re-charge or re-fund).
+  if (u.membership.complimentary) return { ok: true, user: publicUser(u), acuCredited: 0, complimentary: true };
   // IDEMPOTENCY / anti-abuse: only grant the period's ACU once the CURRENT period
   // has actually elapsed. Without this, a caller on a no-Stripe deployment could
   // POST /api/membership/renew in a loop and mint unlimited spendable ACU. In
@@ -5085,9 +5095,12 @@ export function createDealFulfilment(booking) {
 // dashboard — publish properties, set prices, pause/resume, manage bookings and
 // earnings. Verified listings appear INSIDE package options alongside hotels —
 // wrapped by everything the OS already does: reliability scoring, the price
-// guard, instalments, group stays and transparent pricing. 3JN keeps the
-// standard 10% commission; hosts keep 90%.
-const HOST_COMMISSION = 0.10;
+// guard, instalments, group stays and transparent pricing.
+// FREE FOR HOSTS: 3JN takes NOTHING from the host — the host keeps 100% of their
+// nightly rate. The platform's 10% is the unified SERVICE CHARGE paid by the
+// GUEST (added on top of the host rate by the normal pricing engine), so hosting
+// here is free while every other marketplace charges the host 3–15%.
+const HOST_COMMISSION = 0.0; // host keeps 100%; the 10% service charge is paid by the guest
 
 // Step 1 — registration. Hosting is an account capability: register once,
 // then the dashboard unlocks. Listings cannot be created without it.
@@ -5149,7 +5162,7 @@ export function registerHost(userId, { displayName, payoutMethod = 'Bank transfe
   if (u.host && u.hostProfile) return { ok: true, alreadyRegistered: true, profile: u.hostProfile };
   const method = HOST_PAYOUT_METHODS.includes(payoutMethod) ? payoutMethod : 'Bank transfer';
   // Registration REQUIRES real payout details — without them we can't pay the
-  // host their 90%, so the account must not exist half-configured.
+  // host their 100%, so the account must not exist half-configured.
   const pv = validateHostPayout(method, payout);
   if (!pv.ok) return pv;
   u.host = true;
@@ -5481,16 +5494,18 @@ const osLinkCounters = {};
 export function bumpOSLink(name) { osLinkCounters[name] = (osLinkCounters[name] || 0) + 1; }
 
 // Booking → Host Marketplace: the property owner hears about every reservation
-// of their listing the moment it's made (with their 90% payout).
+// of their listing the moment it's made (with their full 100% payout — hosting
+// is free; the guest pays the 10% service charge on top).
 export function notifyHostsOfBooking(booking) {
   let notified = 0;
   for (const c of (booking.option?.components || [])) {
     if (c.type !== 'host') continue;
     const listing = db.hostListings.find((l) => l.title === c.supplier);
     if (!listing) continue;
+    const payout = Math.round((c.priceUSD || 0) * (1 - HOST_COMMISSION) * 100) / 100;
     pushNotification(listing.hostId, {
       type: 'success', icon: '📅', title: 'New reservation',
-      body: `${listing.title}: ${c.details?.nights || '—'} nights booked — you earn $${Math.round((c.priceUSD || 0) * 0.9 * 100) / 100} (90%).`,
+      body: `${listing.title}: ${c.details?.nights || '—'} nights booked — you earn $${payout} (100% — hosting is free, the guest pays the service charge).`,
     });
     notified += 1;
   }
@@ -5687,8 +5702,13 @@ export function searchCacheStats() {
 // DOUBLE strength: £0/month, 1,000 ACU auto-funded monthly (2× Elite's 500),
 // every Elite feature, est. savings £10,000+/yr. Capped hard at 5 grants.
 export const COMP_ELITE_LIMIT = 5;
+// Complimentary Elite is an admin GIFT of ACU, now decoupled from the (removed)
+// membership fee: a fixed 240 ACU/month (what 2× Travel+ Family used to fund).
+export const COMP_ELITE_ACU_PER_MONTH = 240;
 export function compEliteCount() {
-  return [...db.users.values()].filter((u) => u.membership?.complimentary).length;
+  // Only ADMIN-GRANTED comps count against the limit — free membership is also
+  // flagged complimentary now, so key on grantedBy to exclude ordinary free joins.
+  return [...db.users.values()].filter((u) => u.membership?.complimentary && u.membership?.grantedBy).length;
 }
 export function grantComplimentaryElite(adminId, targetEmail) {
   const admin = adminId ? db.users.get(adminId) : null;
@@ -5704,14 +5724,14 @@ export function grantComplimentaryElite(adminId, targetEmail) {
     tier: top.key,
     name: 'Travel+ Family ×2 (complimentary)',
     pricePerMonth: 0,
-    acuPerMonth: top.acuPerMonth * 2, // 2× ACU/month
+    acuPerMonth: COMP_ELITE_ACU_PER_MONTH, // admin-gifted allowance (fee-independent)
     active: true,
     complimentary: true,
     grantedBy: admin.id,
     startedAt: new Date(now).toISOString(),
     renewsAt: new Date(now + 30 * 24 * 3600 * 1000).toISOString(),
   };
-  creditAcu(target.id, top.acuPerMonth * 2, 'membership:family-comp:initial');
+  creditAcu(target.id, COMP_ELITE_ACU_PER_MONTH, 'membership:family-comp:initial');
   pushNotification(target.id, { type: 'success', icon: '👑', title: 'Travel+ Family — on the house', body: `You've been granted Travel+ Family ×2 free: double the ACU allowance, member discount on packages, priority support and Travel Credit on every trip.` });
   recordAudit({ actor: admin.id, role: 'admin', action: 'membership.comp-elite.granted', entity: 'user', entityId: target.id, summary: `${target.email} · slot ${compEliteCount()}/${COMP_ELITE_LIMIT}` });
   return { ok: true, user: publicUser(target), slotsUsed: compEliteCount(), slotsLeft: COMP_ELITE_LIMIT - compEliteCount() };

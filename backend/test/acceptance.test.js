@@ -698,12 +698,13 @@ test('ABUSE-6: public signup can never self-mint admin / allAccess', async () =>
   }
 });
 
-test('ABUSE-7: membership economics — annual = 2× monthly; ACU fund ≤ 10% of fee', async () => {
-  const { MEMBERSHIP_TIERS, MEMBERSHIP_ACU_FUND_RATE } = await import('../../shared/constants.js');
+test('membership economics — every Travel+ tier is FREE (no monthly/annual fee) but keeps its perk discount', async () => {
+  const { MEMBERSHIP_TIERS } = await import('../../shared/constants.js');
   for (const t of MEMBERSHIP_TIERS) {
-    assert.ok(t.pricePerMonth > 0, `${t.key} has a real monthly price`);
+    assert.equal(t.pricePerMonth, 0, `${t.key} is free to join (no monthly fee)`);
+    assert.equal(t.pricePerYear, 0, `${t.key} has no annual fee`);
+    assert.ok(t.discount > 0, `${t.key} still grants a member discount perk`);
   }
-  assert.ok(MEMBERSHIP_ACU_FUND_RATE <= 0.10 + 1e-9, 'ACU fund rate ≤ 10% of the membership fee (self-funding)');
 });
 
 // ===========================================================================

@@ -6,7 +6,13 @@
 // Pure data only (no Node or browser APIs) so it is safe to import anywhere.
 
 // ---- Commission & savings (3JN's headline economics) ----------------------
-export const COMMISSION_RATE = 0.10;      // 10% final-payment fee
+// UNIFIED SERVICE CHARGE: a single, flat percentage charged to the customer on
+// every booking — flights, hotels, packages and hosted stays alike — replacing
+// the old split of a 2% flights fee and a 10% package fee, and replacing the old
+// paid monthly membership (membership is now free; the platform earns from this
+// service charge + the per-payment processing fee instead). One knob to tune.
+export const SERVICE_CHARGE_RATE = 0.10;  // 10% service charge on every booking
+export const COMMISSION_RATE = SERVICE_CHARGE_RATE; // packages/hotels take-rate (= unified)
 // BEDBANK / NET-RATE HOTEL MARGIN — the real profit engine. Contracted net (whole-
 // sale) hotel rates sit ~20–40% below retail, so 3JN marks them up to a still-
 // competitive retail price and keeps the spread. This applies ONLY to components
@@ -14,22 +20,39 @@ export const COMMISSION_RATE = 0.10;      // 10% final-payment fee
 // lets flights stay a near-free hook while hotels carry the margin. No-op until
 // net rates flow (Duffel Stays retail isn't net). Override with HOTEL_MARGIN_RATE.
 export const HOTEL_MARGIN_RATE = 0.20;
-// TIERED TAKE-RATE: flights-only bookings pay a small % service fee instead of
-// 10% (a 10% flight loses every Skyscanner comparison → 10% of nothing).
-// A flat fee left money on the table on high-value long-haul (3JN's core
-// diaspora market) and over-charged cheap short-haul. So: 2% of the fare, with
-// a £4.99 FLOOR (never below the Duffel order cost) and a £15 CAP (keeps
-// big-ticket long-haul competitive — the traveller never pays a runaway fee).
-// Hotels/packages/extras keep the 10% where the real margin lives. Free for
-// active Travel+ members. The Duffel pass-through is separate and at cost.
-export const FLIGHT_ONLY_FEE_RATE = 0.02;   // 2% of the flight value (non-members)
+// FLIGHTS now carry the SAME unified service charge as everything else (the owner
+// moved the platform to one flat % for all bookings). It keeps the £4.99 FLOOR
+// (a flight fee is never below the Duffel order cost) and the never-below-cost
+// auto-margin guard, but there is NO upper cap — the flat % applies all the way
+// up. Active Travel+ members keep a reduced FLAT flight fee as a free tier perk.
+export const FLIGHT_ONLY_FEE_RATE = SERVICE_CHARGE_RATE; // flat unified % (was 2%)
 export const FLIGHT_ONLY_FEE_GBP = 4.99;    // floor — never below supplier/booking cost
-export const FLIGHT_ONLY_FEE_CAP_GBP = 15;  // cap — stays competitive on long-haul
+export const FLIGHT_ONLY_FEE_CAP_GBP = 0;   // 0 = no cap (flat % applies on any fare)
 // GOLDEN RULE — every booking must EARN; 3JN never funds a membership. Members pay
 // a small FLAT flight fee (no % markup), so a member flight is always profitable —
 // cheaper than the non-member 2% on anything above the floor, but never £0/a loss.
 export const FLIGHT_ONLY_MEMBER_FEE_GBP = 4.99;
 export const FLIGHT_ONLY_MEMBER_FREE = false;
+
+// ---- Payment processing fee (passed to the customer on EVERY payment) --------
+// Every card payment the customer makes carries the payment-processor cost, shown
+// transparently as its own line so the business nets the full booking amount.
+// Defaults track a worst-case consumer-card rate (2.9% + £0.25). The gross-up
+// solves total = (base + fixed) / (1 − pct) so that, after the processor takes
+// its cut of the WHOLE charged amount, 3JN still receives `base`. Tunable via env
+// (PROCESSING_FEE_PCT / PROCESSING_FEE_FIXED_MINOR); set PASS_PROCESSING_FEE=false
+// to absorb it instead. Refundable HOLDS (room/visa deposits) never add it.
+export const PROCESSING_FEE_PCT = 0.029;          // 2.9% processor rate
+export const PROCESSING_FEE_FIXED_MINOR = 25;     // 25 minor units = £0.25 / $0.25 per txn
+// Pure helper (safe in browser + Node): the fee, in the SAME minor unit as base.
+export function processingFeeMinor(baseMinor, { pct = PROCESSING_FEE_PCT, fixedMinor = PROCESSING_FEE_FIXED_MINOR } = {}) {
+  const base = Math.round(Number(baseMinor) || 0);
+  if (!(base > 0)) return 0;
+  const p = Math.min(0.5, Math.max(0, Number(pct) || 0));
+  const f = Math.max(0, Math.round(Number(fixedMinor) || 0));
+  const total = (base + f) / (1 - p); // gross-up so base survives the processor cut
+  return Math.max(0, Math.round(total - base));
+}
 // GOLDEN-RULE PERK CAP: for every £1 of member perk 3JN gives (package discount +
 // Travel Credit), it must keep at least £3 → perks may never exceed 25% of the
 // gross margin on a booking (£4 gross − £1 perk = £3 kept = 3:1). This is a HARD
@@ -117,9 +140,13 @@ export const MEMBERSHIP_ACU_FUND_RATE = 0.10;
 // listed here). `discount` = the member package discount, funded from 3JN's
 // commission and capped at it, so a booking is never sold below supplier cost.
 // Members also pay no flight service fee and earn Travel Credit on every trip.
+// FREE MEMBERSHIP: the monthly/annual fee is removed — every Travel+ tier is now
+// free to join (pricePerMonth 0). The tiers still exist and still grant their
+// perks (member package discount + reduced flat flight fee); the platform's
+// revenue comes from the unified service charge + processing fee, not a sub.
 export const MEMBERSHIP_TIERS = [
-  { key: 'plus', name: 'Travel+', pricePerMonth: 5.99, discount: 0.05 },
-  { key: 'family', name: 'Travel+ Family', pricePerMonth: 11.99, discount: 0.07 },
+  { key: 'plus', name: 'Travel+', pricePerMonth: 0, discount: 0.05 },
+  { key: 'family', name: 'Travel+ Family', pricePerMonth: 0, discount: 0.07 },
 ].map((t) => ({
   ...t,
   acuPerMonth: Math.round(t.pricePerMonth * MEMBERSHIP_ACU_FUND_RATE * ACU_PER_GBP),

@@ -10,12 +10,26 @@
 //     "payment succeeded" can never mark a booking paid.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { processingFeeMinor, PROCESSING_FEE_PCT, PROCESSING_FEE_FIXED_MINOR } from '../../shared/constants.js';
 
 const env = (typeof process !== 'undefined' && process.env) ? process.env : {};
 const API = 'https://api.stripe.com/v1';
 
 export function stripeEnabled() {
   return Boolean(env.STRIPE_SECRET_KEY);
+}
+
+// ---- Payment processing fee (passed to the customer on every payment) --------
+// The customer covers the card-processor cost on every real payment, so 3JN nets
+// the full booking amount. OFF only if PASS_PROCESSING_FEE=false. Rate/fixed are
+// env-tunable to the real blended card rate. Refundable HOLDS never add it.
+export function passProcessingFee() { return env.PASS_PROCESSING_FEE !== 'false'; }
+export function paymentProcessingFeeMinor(baseMinor) {
+  if (!passProcessingFee()) return 0;
+  return processingFeeMinor(baseMinor, {
+    pct: env.PROCESSING_FEE_PCT != null ? Number(env.PROCESSING_FEE_PCT) : PROCESSING_FEE_PCT,
+    fixedMinor: env.PROCESSING_FEE_FIXED_MINOR != null ? Number(env.PROCESSING_FEE_FIXED_MINOR) : PROCESSING_FEE_FIXED_MINOR,
+  });
 }
 
 function form(data, prefix = '') {
@@ -54,22 +68,35 @@ async function stripePost(path, data, { idempotencyKey = null } = {}) {
 export async function createCheckoutSession({ amountMinor, currency = 'gbp', description, bookingId, userId, successUrl, cancelUrl, customerEmail, metadata = {} }) {
   if (!stripeEnabled()) return { ok: false, error: 'stripe-not-configured' };
   if (!(amountMinor > 0)) return { ok: false, error: 'invalid-amount' };
-  // Base metadata (bookingId/userId) plus any caller-supplied keys (e.g. an ACU
-  // or membership purchase carries kind/pack/tier so the webhook fulfils it).
-  const meta = { bookingId: bookingId || '', userId: userId || '', ...metadata };
+  const base = Math.round(amountMinor);
+  // Pass the card-processor cost to the customer as its own transparent line, so
+  // the amount 3JN receives after the processor's cut is the full booking amount.
+  const feeMinor = paymentProcessingFeeMinor(base);
+  // Record the BASE (pre-fee) amount so the webhook books the correct booking
+  // payment / fulfilment value — the processing fee is extra, not part of the price.
+  const meta = { bookingId: bookingId || '', userId: userId || '', baseAmountMinor: String(base), processingFeeMinor: String(feeMinor), ...metadata };
+  const line_items = [{
+    quantity: 1,
+    price_data: {
+      currency: currency.toLowerCase(),
+      unit_amount: base,
+      product_data: { name: description || '3JN Travel OS booking payment' },
+    },
+  }];
+  if (feeMinor > 0) line_items.push({
+    quantity: 1,
+    price_data: {
+      currency: currency.toLowerCase(),
+      unit_amount: feeMinor,
+      product_data: { name: 'Payment processing fee' },
+    },
+  });
   const session = await stripePost('/checkout/sessions', {
     mode: 'payment',
     success_url: successUrl,
     cancel_url: cancelUrl,
     customer_email: customerEmail || undefined,
-    line_items: [{
-      quantity: 1,
-      price_data: {
-        currency: currency.toLowerCase(),
-        unit_amount: Math.round(amountMinor),
-        product_data: { name: description || '3JN Travel OS booking payment' },
-      },
-    }],
+    line_items,
     metadata: meta,
     // Create a Customer and SAVE the card for later off-session use, so a booking
     // CHANGE (fee + airline fare difference) can be auto-charged to the same card
@@ -95,8 +122,11 @@ export async function chargeSavedCard({ originalPaymentIntentId, amountMinor, cu
     const customer = typeof orig.customer === 'string' ? orig.customer : orig.customer?.id;
     const paymentMethod = typeof orig.payment_method === 'string' ? orig.payment_method : orig.payment_method?.id;
     if (!customer || !paymentMethod) return { ok: false, error: 'no-saved-card', reason: 'The original payment did not save a reusable card.' };
+    // Pass the processor cost to the customer on this off-session charge too.
+    const base = Math.round(amountMinor);
+    const feeMinor = paymentProcessingFeeMinor(base);
     const pi = await stripePost('/payment_intents', {
-      amount: Math.round(amountMinor),
+      amount: base + feeMinor,
       currency: currency.toLowerCase(),
       customer,
       payment_method: paymentMethod,
