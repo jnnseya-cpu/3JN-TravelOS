@@ -295,9 +295,9 @@ const AGENTS = [
 ];
 
 const TIERS = [
-  { key: 'plus', save: 'Flat flight fee + savings on packages', name: 'Travel+', price: '£5.99', priceNum: 5.99, feature: true, badge: 'Best value',
+  { key: 'plus', save: 'Flat flight fee + savings on packages', name: 'Travel+', price: 'Free', priceNum: 0, feature: true, badge: 'Best value',
     benefits: ['Flat £4.99 flight fee — no % markup', 'Up to 5% off packages', 'Up to 3% Travel Credit back on packages', 'Priority price monitoring & alerts', 'Priority support'] },
-  { key: 'family', save: 'Bigger savings for the whole family', name: 'Travel+ Family', price: '£11.99', priceNum: 11.99, feature: false, badge: 'For families',
+  { key: 'family', save: 'Bigger savings for the whole family', name: 'Travel+ Family', price: 'Free', priceNum: 0, feature: false, badge: 'For families',
     benefits: ['Everything in Travel+', 'Up to 7% off packages', 'Up to 3% Travel Credit back on packages', 'Family price monitoring across trips', 'Priority support for the whole party'] },
 ];
 // 10% of each subscription auto-funds ACUs at £1 = 100 ACU.
@@ -3495,7 +3495,7 @@ async function renderVendors() {
   out.innerHTML = `<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">${tierCards}</div>
     <div class="card pad" style="margin-top:12px;border-color:rgba(201,168,106,0.3)">
       <span class="eyebrow">✈ Flights-only bookings — different maths, bigger prize</span>
-      <p class="muted" style="font-size:12.5px;margin:6px 0">Flights-only baskets carry a small <strong>2%</strong> service fee (min £4.99, capped at £15) instead of 10% (that's how our flight prices beat the comparison sites). On those you earn <strong>30% of the fee</strong> — but you keep <strong>lifetime attribution</strong>: every hotel, package or extra that customer ever books afterwards pays your full ${'3–4%'} rate automatically, no code needed. Bring us a customer once, earn on everything they ever book.</p>
+      <p class="muted" style="font-size:12.5px;margin:6px 0">Flights-only baskets carry the flat <strong>10%</strong> service charge (min £4.99, capped at £20). On those you earn <strong>30% of the fee</strong> — but you keep <strong>lifetime attribution</strong>: every hotel, package or extra that customer ever books afterwards pays your full ${'3–4%'} rate automatically, no code needed. Bring us a customer once, earn on everything they ever book.</p>
     </div>
     ${portal}${servicesBlock}
     <p class="center muted" style="font-size:12px;margin-top:18px">Commission is never paid on refunds, chargebacks, fraud, self-referrals or policy violations. The platform always keeps its minimum margin.</p>`;
@@ -4530,9 +4530,9 @@ window.newsletterSendNow = async () => {
 };
 // Admin: grant ACU + set membership level for any user (run the business; test tiers).
 const MEMBERSHIP_OPTIONS = [
-  ['none', 'No membership (free)'],
-  ['plus', 'Travel+ (£5.99)'],
-  ['family', 'Travel+ Family (£11.99)'],
+  ['none', 'No membership'],
+  ['plus', 'Travel+ (free)'],
+  ['family', 'Travel+ Family (free)'],
 ];
 window.manageUser = () => {
   modal(`

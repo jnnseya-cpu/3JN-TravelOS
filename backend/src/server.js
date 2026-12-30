@@ -6149,7 +6149,8 @@ app.get('/api/visaos/audit-chain', safe((req, res) => {
 // End-to-end accommodation system: register first, then run your dashboard —
 // publish properties, set prices, pause/resume, manage bookings and earnings.
 // Verified listings appear in searches alongside hotels with 3JN reliability,
-// the price guard and instalments wrapped around every stay. Hosts keep 90%.
+// the price guard and instalments wrapped around every stay. Hosting is free —
+// hosts keep 100%; the guest pays the 10% service charge.
 app.post('/api/host/register', safe((req, res) => {
   const user = currentUser(req);
   if (!user) return res.status(401).json({ error: 'auth-required', message: 'Sign in to register as a host.' });
