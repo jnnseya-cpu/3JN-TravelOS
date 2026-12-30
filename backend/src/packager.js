@@ -133,8 +133,16 @@ const TIERS = {
 function cheapest(list) {
   return [...list].sort((a, b) => a.priceUSD - b.priceUSD)[0];
 }
+// RANK SCORE — reliability plus small trust bonuses that let a genuinely great
+// host rise above an equally-reliable hotel in the quality/value tiers (NEVER in
+// the cheapest-price pick, so the price guarantee is untouched). A Superhost
+// (verified + ≥4.5★ over real reviews + instant-book) earns the most; instant-book
+// alone earns a little. Capped at 100.
+function rankScore(o) {
+  return Math.min(100, (o.reliabilityScore || 0) + (o.details?.superhost ? 6 : 0) + (o.details?.instantBooking ? 2 : 0));
+}
 function topRated(list) {
-  return [...list].sort((a, b) => b.reliabilityScore - a.reliabilityScore || a.priceUSD - b.priceUSD)[0];
+  return [...list].sort((a, b) => rankScore(b) - rankScore(a) || a.priceUSD - b.priceUSD)[0];
 }
 // CONNECTION-QUALITY LADDER — the privilege order for flight selection:
 //   1. DIRECT flights (non-stop both ways),
@@ -224,7 +232,7 @@ export function applyFlightPrefs(pool, prefs) {
 // Value = reliability per unit cost — rewards reliable suppliers that aren't the
 // most expensive.
 function bestValue(list) {
-  return [...list].sort((a, b) => (b.reliabilityScore / b.priceUSD) - (a.reliabilityScore / a.priceUSD))[0];
+  return [...list].sort((a, b) => (rankScore(b) / b.priceUSD) - (rankScore(a) / a.priceUSD))[0];
 }
 function byStars(list, stars) {
   const exact = list.filter((h) => h.stars === stars);

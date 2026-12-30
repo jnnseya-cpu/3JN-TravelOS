@@ -1551,7 +1551,7 @@ function optionCard(o, sym, intent) {
       : '';
     // Hotel/host rating chip: star class + guest score out of 10 with review count.
     const ratingTag = (c.type === 'hotel' || c.type === 'host')
-      ? `${c.stars ? ` <span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.4)">${'★'.repeat(c.stars)}</span>` : ''}${c.details?.guestRating ? ` <span class="ch-chip" title="${(c.details.reviews || 0).toLocaleString()} verified reviews">${c.details.guestRating}/10</span>` : ''}`
+      ? `${c.stars ? ` <span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.4)">${'★'.repeat(c.stars)}</span>` : ''}${c.details?.guestRating ? ` <span class="ch-chip" title="${(c.details.reviews || 0).toLocaleString()} verified reviews">${c.details.guestRating}/10</span>` : ''}${c.details?.superhost ? ' <span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.6)" title="Verified host with excellent guest reviews">🏆 Superhost</span>' : ''}${c.type === 'host' && c.details?.instantBooking ? ' <span class="ch-chip" style="color:var(--green);border-color:rgba(139,184,154,0.35)" title="Book instantly — no host approval needed">⚡ Instant</span>' : ''}`
       : '';
     // Mixed-mode leg chip: one booking, per-direction means & departure points.
     const legTag = c.details?.leg
@@ -3168,6 +3168,7 @@ function bookingCard(b) {
         <button class="btn btn-ghost btn-sm" onclick="openDocs('${b.id}')">📄 Documents</button>
         ${(totalLocal > paidTotal + 0.01 && Number(state.user?.travelCreditGbp || 0) > 0) ? `<button class="btn btn-ghost btn-sm" style="color:var(--gold)" onclick="applyCredit('${b.id}')">🎁 Use £${Number(state.user.travelCreditGbp).toFixed(2)} credit</button>` : ''}
         <button class="btn btn-ghost btn-sm" onclick="openReviewForm('${b.id}')">💬 Share your story</button>
+        ${(b.option?.components || []).some((c) => c.type === 'host') && !String(b.status || '').startsWith('cancelled') ? `<button class="btn btn-ghost btn-sm" style="color:var(--gold)" onclick="reviewStay('${b.id}')">⭐ Rate your stay</button>` : ''}
         ${String(b.status || '').startsWith('cancelled') ? '<span class="muted" style="font-size:11.5px;align-self:center">Cancelled</span>' : `<button class="btn btn-ghost btn-sm" onclick="openCancel('${b.id}')" style="color:#ff8a8a">✕ Cancel booking</button>`}
       </div>
       ${pgEvents ? `<div style="margin-top:10px"><span class="eyebrow">Price Lock</span>${pgEvents}</div>` : ''}
@@ -3176,6 +3177,18 @@ function bookingCard(b) {
 
 // Open the branded 3JN e-ticket / itinerary in a new tab. Fetched with auth
 // (the endpoint checks ownership), so we render the returned HTML directly.
+// Guest rating for a hosted stay → feeds the host's rating, reliability and
+// Superhost status (and so their search ranking).
+window.reviewStay = async (bookingId) => {
+  const rating = Number(prompt('How was your stay? Rate it 1–5 stars:'));
+  if (!(rating >= 1 && rating <= 5)) { if (rating) toast('Please enter a rating from 1 to 5.'); return; }
+  const comment = prompt('Add a short comment for future guests (optional):') || '';
+  try {
+    const r = await api('/api/host/reviews', { method: 'POST', body: JSON.stringify({ bookingId, rating, comment }) });
+    toast(`⭐ Thank you — you rated your stay ${rating}★.${r.superhost ? ' This host is now a Superhost! 🏆' : ''}`);
+  } catch {}
+};
+
 window.viewEticket = async (bookingId) => {
   try {
     const headers = {};
@@ -7668,12 +7681,20 @@ async function renderHosting() {
     <div class="card pad" style="margin-bottom:10px">
       ${(l.photos || []).length ? `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:8px">${(l.photos || []).slice(0, 4).map((p) => `<img src="${esc(p)}" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px" alt="" loading="lazy">`).join('')}</div>` : ''}
       <div class="kv" style="border:none;padding:0"><span style="font-family:var(--font-body);font-weight:700">🏠 ${esc(l.title)}</span>${statusChip(l)}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 2px">
+        ${l.reviewCount ? `<span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.4)">⭐ ${l.avgStars} · ${l.reviewCount} review${l.reviewCount === 1 ? '' : 's'}</span>` : '<span class="ch-chip" style="color:var(--muted)">No reviews yet</span>'}
+        ${l.superhost ? '<span class="ch-chip" style="color:var(--gold);border-color:rgba(201,168,106,0.6)">🏆 Superhost</span>' : ''}
+        ${l.instantBook ? '<span class="ch-chip" style="color:var(--green);border-color:rgba(139,184,154,0.35)">⚡ Instant Book</span>' : '<span class="ch-chip" style="color:var(--muted)">Request to book</span>'}
+      </div>
       <div class="muted" style="font-size:12px;margin:2px 0 8px">${esc(l.city)} · ${esc(l.address || '')} · ${esc(l.propertyType || '')} · sleeps ${l.sleeps} · ${(l.photos || []).length} photos · reliability ${l.reliabilityScore}${l.aiVerification ? ` · AI verification ${l.aiVerification.score}/100 · security ${esc(l.aiVerification.securityRisk || '—')}` : ''}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label class="muted" style="font-size:12px">Nightly (USD)</label>
         <input class="in" id="price_${l.id}" type="number" value="${l.nightlyUSD}" style="width:100px" />
         <button class="btn btn-ghost btn-sm" onclick="hostSetPrice('${l.id}')">Update price</button>
         <button class="btn btn-ghost btn-sm" onclick="openHostCalendar('${l.id}')">📅 Calendar & special prices</button>
+        <button class="btn btn-ghost btn-sm" onclick="hostToggleInstant('${l.id}',${l.instantBook ? 'false' : 'true'})">${l.instantBook ? '⚡ Instant: on' : '⚡ Instant: off'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="hostExportCalendar('${l.id}')">🔗 Export iCal</button>
+        <button class="btn btn-ghost btn-sm" onclick="hostImportCalendar('${l.id}')">📥 Import iCal</button>
         ${l.status !== 'pending-review' ? `<button class="btn btn-ghost btn-sm" onclick="hostToggle('${l.id}','${l.status === 'live' ? 'paused' : 'live'}')">${l.status === 'live' ? '⏸ Pause listing' : '▶ Go live'}</button>` : '<span class="muted" style="font-size:11.5px">Goes live automatically once 3JN approves it.</span>'}
       </div>
     </div>`).join('') || '<p class="muted" style="font-size:12.5px">No properties yet — publish your first on the right. It goes through AI verification + admin review, then sells inside packages automatically.</p>';
@@ -7686,10 +7707,10 @@ async function renderHosting() {
   const e = d.earnings;
   out.innerHTML = `
     <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">
-      ${[['Properties', (d.listings || []).length], ['Live now', (d.listings || []).filter((l) => l.status === 'live').length], ['Reservations', (d.bookings || []).length], ['Gross', '$' + (e ? e.totals.grossUSD : 0)], ['Your 90%', '$' + (e ? e.totals.netUSD : 0)]]
+      ${[['Properties', (d.listings || []).length], ['Live now', (d.listings || []).filter((l) => l.status === 'live').length], ['Reservations', (d.bookings || []).length], ['Guest pays', '$' + (e ? e.totals.grossUSD : 0)], ['You keep 100%', '$' + (e ? e.totals.netUSD : 0)]]
         .map(([k, v]) => `<div class="card pad" style="text-align:center"><div class="t-label">${k}</div><div style="font-family:var(--font-body);font-weight:700;font-size:22px;color:var(--gold)">${v}</div></div>`).join('')}
     </div>
-    <p class="muted center" style="font-size:12px;margin:8px 0 14px">Host: <strong style="color:var(--gold)">${esc(d.profile.displayName)}</strong> · payouts via ${esc(d.profile.payoutMethod)}${d.profile.payoutMasked ? ` (${esc(d.profile.payoutMasked.accountNumber || d.profile.payoutMasked.walletId || d.profile.payoutMasked.paypalEmail || '')}) ${d.profile.payoutMasked.verified ? '<span style="color:var(--green)">✓ verified</span>' : '<span style="color:var(--gold)">verification pending</span>'}` : ''} · you keep 90% of every stay
+    <p class="muted center" style="font-size:12px;margin:8px 0 14px">Host: <strong style="color:var(--gold)">${esc(d.profile.displayName)}</strong> · payouts via ${esc(d.profile.payoutMethod)}${d.profile.payoutMasked ? ` (${esc(d.profile.payoutMasked.accountNumber || d.profile.payoutMasked.walletId || d.profile.payoutMasked.paypalEmail || '')}) ${d.profile.payoutMasked.verified ? '<span style="color:var(--green)">✓ verified</span>' : '<span style="color:var(--gold)">verification pending</span>'}` : ''} · hosting is free — you keep 100% of every stay
       · <a style="color:var(--blue-bright);cursor:pointer;text-decoration:underline" onclick="openPayoutUpdate()">update payout details</a></p>
     <div class="console-grid">
       <div>
@@ -7895,6 +7916,42 @@ window.hostToggle = async (id, status) => {
     await api(`/api/host/listings/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
     toast(status === 'live' ? '▶ Listing is live in searches again.' : '⏸ Listing paused — hidden from searches.');
     openHostDashboard();
+  } catch {}
+};
+
+// Toggle Instant Book — a strong trust signal that also boosts search ranking.
+window.hostToggleInstant = async (id, on) => {
+  try {
+    await api(`/api/host/listings/${id}`, { method: 'PATCH', body: JSON.stringify({ instantBook: on }) });
+    toast(on ? '⚡ Instant Book ON — guests book instantly and you rank higher.' : 'Instant Book OFF — you’ll approve each request.');
+    renderHosting();
+  } catch {}
+};
+
+// iCal EXPORT — download the listing's blocked-dates feed (auth’d fetch → blob).
+window.hostExportCalendar = async (id) => {
+  const headers = {};
+  if (state.user) headers['x-user-id'] = state.user.id;
+  if (state.sessionToken) headers['x-session-token'] = state.sessionToken;
+  try {
+    const res = await fetch(API_BASE + `/api/host/listings/${id}/calendar.ics`, { headers });
+    if (!res.ok) { toast('Could not export the calendar.'); return; }
+    const text = await res.text();
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/calendar' }));
+    const a = document.createElement('a'); a.href = url; a.download = `${id}.ics`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('🔗 Calendar exported (.ics) — import it into Airbnb/Booking.com to keep availability in sync.');
+  } catch { toast('Could not export the calendar.'); }
+};
+
+// iCal IMPORT — paste another platform's .ics export to block those dates here.
+window.hostImportCalendar = async (id) => {
+  const ics = prompt('Paste the .ics calendar contents exported from your other platform (Airbnb, Booking.com, Google Calendar):');
+  if (!ics) return;
+  try {
+    const r = await api(`/api/host/listings/${id}/calendar/import`, { method: 'POST', body: JSON.stringify({ ics }) });
+    toast(`📥 Imported — ${r.added} date${r.added === 1 ? '' : 's'} blocked (total blocked: ${r.totalBlocked}).`);
+    renderHosting();
   } catch {}
 };
 

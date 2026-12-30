@@ -1809,6 +1809,56 @@ test('host marketplace: hosting is FREE — the host keeps 100%, the guest pays 
   assert.ok(earn.listings >= 1);
 });
 
+import { addHostReview, hostListingReviews, hostCalendarICS, importHostCalendarText } from '../src/store.js';
+test('host upgrade: real reviews → Superhost + reliability, instant-book default, iCal export/import', () => {
+  const host = createUser({ name: 'Rev Host', email: 'rev.host@example.com' });
+  registerHost(host.id, { displayName: 'Rev', payout: { accountHolder: 'Rev H', accountNumber: 'GB29NWBK60161331926819', bankName: 'HSBC' } });
+  const made = createHostListing(host.id, {
+    title: 'Marina Star', city: 'Dubai', nightlyUSD: 19, sleeps: 4, address: '3 Marina Walk, Dubai',
+    photos: Array.from({ length: 10 }, (_, i) => `https://p.example.com/ms/${i + 1}.jpg`),
+  });
+  assert.equal(made.listing.instantBook, true, 'instant-book is ON by default');
+  reviewHostListing(made.listing.id, { decision: 'approve', reviewerId: 'admin_test' });
+
+  // Five guests each book the stay and leave a 5★ review → Superhost.
+  const book = (email) => {
+    const g = createUser({ name: email, email });
+    const r = plan({ text: 'Dubai hotel only in August for 7 nights for 2 adults', context: GB, user: null, searchTier: 'smart' });
+    const opt = r.packages.options.find((o) => o.components.some((c) => c.supplier === 'Marina Star'));
+    assert.ok(opt, 'host listing appears in the search');
+    const q = saveQuote({ option: opt, intent: r.intent, userId: g.id });
+    return { g, b: createBooking({ quoteId: q.id, option: opt, instalment: null, userId: g.id, paymentMethod: 'card' }) };
+  };
+  for (let i = 0; i < 5; i++) {
+    const { g, b } = book(`revg${i}@example.com`);
+    assert.equal(addHostReview({ bookingId: b.id, userId: g.id, rating: 5, comment: i === 0 ? 'Amazing stay' : '' }).ok, true);
+  }
+  // Eligibility guards.
+  const { g: gx, b: bx } = book('revgx@example.com');
+  assert.equal(addHostReview({ bookingId: bx.id, userId: gx.id, rating: 5 }).ok, true);
+  assert.equal(addHostReview({ bookingId: bx.id, userId: gx.id, rating: 3 }).error, 'already-reviewed', 'one review per booking');
+  assert.equal(addHostReview({ bookingId: bx.id, userId: host.id, rating: 1 }).error, 'not-your-booking', 'only the guest who booked can review');
+
+  const mine = listHostListings(host.id)[0];
+  assert.ok(mine.reviewCount >= 6, 'all reviews counted');
+  assert.equal(mine.avgStars, 5, 'average is 5★');
+  assert.equal(mine.guestRating, 10, 'guestRating on the /10 scale is 10');
+  assert.equal(mine.superhost, true, 'verified + ≥5 reviews + ≥4.5★ + instant-book → Superhost');
+  assert.ok(mine.reliabilityScore >= 90, 'real reviews lifted the reliability score');
+  assert.equal(hostListingReviews(mine.id).length, mine.reviewCount, 'reviews are listed');
+
+  // iCal EXPORT of blocked dates, and IMPORT from pasted .ics.
+  updateHostListing(host.id, mine.id, { availability: { blocked: ['2026-10-01', '2026-10-02'] } });
+  const ics = hostCalendarICS(mine.id, host.id);
+  assert.equal(ics.ok, true);
+  assert.match(ics.ics, /BEGIN:VCALENDAR/);
+  assert.match(ics.ics, /DTSTART;VALUE=DATE:20261001/, 'blocked date is in the feed');
+  const imp = importHostCalendarText(mine.id, host.id, 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261105\r\nDTEND;VALUE=DATE:20261107\r\nEND:VEVENT\r\nEND:VCALENDAR');
+  assert.ok(imp.added >= 2, 'imported busy dates (05–06 Nov) are blocked');
+  const intruder = createUser({ name: 'Intruder', email: 'intr@example.com' });
+  assert.equal(hostCalendarICS(mine.id, intruder.id).error, 'forbidden', 'only the owner can export the calendar');
+});
+
 // ---- Mode competition: port towns get ferries & international coaches -------
 test('port origin: "paris from dover" competes ferry/coach/train — never a fake flight', () => {
   const r = plan({
