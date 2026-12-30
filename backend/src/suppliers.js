@@ -11,6 +11,7 @@
 
 import { visaRule, destExperiences } from './destinations.js';
 import { stayQuote, stayIsAvailable } from './host-listing.js';
+import { cityCentroid } from './cities.js';
 import { routeFareBaseUSD, marketFactor, airportCoords, haversineKm, metroAirports, secondaryAirport } from './airports.js';
 import { applySourcing } from './partners.js';
 import { adjustedReliability } from './reviews.js';
@@ -983,6 +984,10 @@ export function scanAll(intent, dest, origin, live = null, communityHosts = null
             avgStars: l.avgStars || 0,
             superhost: !!l.superhost,
             community: true,
+            // Map pin: the host's precise coordinates when set, else the city
+            // centroid — powers map/radius search and a "view on map" link.
+            coordinates: (l.lat != null && l.lng != null) ? { lat: l.lat, lng: l.lng }
+              : (cityCentroid(l.city) ? { lat: cityCentroid(l.city)[0], lng: cityCentroid(l.city)[1] } : null),
             hostName: l.hostName,
             description: ld.description || `${l.title} — a 3JN-verified community host property in ${l.city}, hosted by ${l.hostName}.`,
           },

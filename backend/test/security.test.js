@@ -11,6 +11,7 @@ import { plan } from '../src/planner.js';
 import { createPaymentLink, createUser } from '../src/store.js';
 import { issueSessionToken, verifySessionToken } from '../src/session.js';
 import { processingFeeMinor } from '../../shared/constants.js';
+import { safeFetchText, isPrivateAddress } from '../src/ssrf-fetch.js';
 
 let server, base;
 test('boot', async () => {
@@ -157,6 +158,27 @@ test('processingFeeMinor grosses up so the net after the processor cut ≥ base'
     // ...and it isn't wildly over-charged (within ~1 minor unit of exact).
     assert.ok(net <= base + 1.5, `net ${net.toFixed(0)} not far above base ${base}`);
   }
+});
+
+// ---- SSRF guard for live iCal calendar subscriptions -------------------------
+test('SSRF guard blocks private/loopback/metadata hosts, bad schemes and ports', async () => {
+  assert.equal(isPrivateAddress('127.0.0.1'), true);
+  assert.equal(isPrivateAddress('169.254.169.254'), true, 'cloud metadata endpoint');
+  assert.equal(isPrivateAddress('10.0.0.5'), true);
+  assert.equal(isPrivateAddress('192.168.1.1'), true);
+  assert.equal(isPrivateAddress('172.16.0.1'), true);
+  assert.equal(isPrivateAddress('::1'), true);
+  assert.equal(isPrivateAddress('8.8.8.8'), false, 'a public IP is allowed');
+  const never = async () => { throw new Error('SSRF: must not fetch a blocked target'); };
+  assert.equal((await safeFetchText('http://169.254.169.254/latest/meta-data/', { _fetch: never })).error, 'blocked-ip');
+  assert.equal((await safeFetchText('http://10.1.2.3/cal', { _fetch: never })).error, 'blocked-ip');
+  assert.equal((await safeFetchText('file:///etc/passwd', { _fetch: never })).error, 'bad-scheme');
+  assert.equal((await safeFetchText('http://127.0.0.1:22/', { _fetch: never })).error, 'bad-port');
+  // A public literal IP is allowed (stubbed fetch — never touches the network).
+  const stub = async () => ({ ok: true, status: 200, headers: { get: () => null }, body: null, text: async () => 'BEGIN:VCALENDAR' });
+  const ok = await safeFetchText('https://8.8.8.8/cal.ics', { _fetch: stub });
+  assert.equal(ok.ok, true);
+  assert.match(ok.text, /VCALENDAR/);
 });
 
 test('teardown', async () => { await new Promise((r) => server.close(r)); });

@@ -14,6 +14,9 @@ import { quoteChange, applyChange, quoteCancellation } from './operator.js';
 import { VENDOR_TIERS, commissionSplit, flightOnlySplit, saleIsPayable, serviceCompletionDate, topSellerForMonth, previousMonthKey, vendorRiskReview, deriveVendorMetrics } from './vendors.js';
 import { resolveEmbassyConfig } from './embassy.js';
 import { sanitizeListingDetails } from './host-listing.js';
+import { cityCentroid } from './cities.js';
+import { haversineKm } from './airports.js';
+import { safeFetchText } from './ssrf-fetch.js';
 import { visaDocFee, visaReservationValidity, visaDocReference, validateVisaDocOrder, VISA_DOC_PRODUCTS, visaHotelDeposit, isValidYMD } from './visa-docs.js';
 import { benchmarkVerdict } from './benchmark.js';
 import { sendMail, vendorApplicationEmail, vendorApprovedEmail, vendorDeclinedEmail, vendorSuspendedEmail, vendorReinstatedEmail } from './mailer.js';
@@ -5101,6 +5104,8 @@ export function createDealFulfilment(booking) {
 // GUEST (added on top of the host rate by the normal pricing engine), so hosting
 // here is free while every other marketplace charges the host 3–15%.
 const HOST_COMMISSION = 0.0; // host keeps 100%; the 10% service charge is paid by the guest
+const validLat = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) && Math.abs(Number(v)) <= 90 ? Math.round(Number(v) * 1e6) / 1e6 : null));
+const validLng = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) && Math.abs(Number(v)) <= 180 ? Math.round(Number(v) * 1e6) / 1e6 : null));
 
 // Step 1 — registration. Hosting is an account capability: register once,
 // then the dashboard unlocks. Listings cannot be created without it.
@@ -5248,6 +5253,12 @@ export function createHostListing(userId, { title, city, address, propertyType =
     // INSTANT BOOK: on by default — guests book and are confirmed immediately (no
     // host approval round-trip). A host can turn it off to review requests first.
     instantBook: fullSchema.instantBook !== false && fullSchema.instantBooking !== false,
+    // MAP PIN: optional precise coordinates the host drops. When absent, map /
+    // radius search falls back to the city centroid (cities.js). Validated to a
+    // real lat/lng or left null.
+    lat: validLat(fullSchema.lat), lng: validLng(fullSchema.lng),
+    // Live iCal subscription (two-way calendar sync) — set via the subscribe API.
+    icalUrl: null, icalSync: null, // icalSync: { at, status, added, error }
     // GUEST REVIEWS: real ratings from guests who stayed, aggregated here and fed
     // into reliability + search ranking. reviewCount/avgStars/guestRating start
     // empty; the listing rides on its verification score until reviews arrive.
@@ -5388,6 +5399,8 @@ export function updateHostListing(userId, listingId, patch = {}) {
     l.status = patch.status;
   }
   if (patch.instantBook !== undefined) l.instantBook = !!patch.instantBook;
+  if (patch.lat !== undefined) l.lat = validLat(patch.lat);
+  if (patch.lng !== undefined) l.lng = validLng(patch.lng);
   if (patch.sleeps !== undefined) l.sleeps = Math.max(1, Math.min(20, Math.round(Number(patch.sleeps) || l.sleeps)));
   if (patch.title !== undefined && String(patch.title).trim()) l.title = String(patch.title).trim().slice(0, 80);
   // Full-schema detail update: re-sanitize the merged detail so bounds hold.
@@ -5550,15 +5563,12 @@ export function hostCalendarICS(listingId, ownerId) {
   lines.push('END:VCALENDAR');
   return { ok: true, ics: lines.join('\r\n'), filename: `${l.id}.ics`, blockedCount: blocked.length };
 }
-export function importHostCalendarText(listingId, ownerId, icsText) {
-  const l = db.hostListings.find((x) => x.id === listingId);
-  if (!l) return { ok: false, error: 'not-found' };
-  if (l.hostId !== ownerId) return { ok: false, error: 'forbidden', message: 'Only the owner can import a calendar.' };
-  const text = String(icsText || '');
-  if (text.length > 2_000_000) return { ok: false, error: 'too-large', message: 'Calendar file is too large.' };
-  // Expand each VEVENT's [DTSTART, DTEND) all-day span into individual busy dates.
+// Parse an .ics document into a Set of busy YYYY-MM-DD dates: every VEVENT's
+// [DTSTART, DTEND) all-day span, expanded day by day (capped). Shared by the
+// paste-import and the live URL subscription.
+function parseIcsDates(text) {
   const dates = new Set();
-  const events = text.split(/BEGIN:VEVENT/i).slice(1);
+  const events = String(text || '').split(/BEGIN:VEVENT/i).slice(1);
   for (const ev of events) {
     const sm = /DTSTART[^:]*:(\d{8})/i.exec(ev); if (!sm) continue;
     const start = `${sm[1].slice(0, 4)}-${sm[1].slice(4, 6)}-${sm[1].slice(6, 8)}`;
@@ -5567,13 +5577,118 @@ export function importHostCalendarText(listingId, ownerId, icsText) {
     let cur = start, guard = 0;
     while (cur < end && guard++ < 731) { if (/^\d{4}-\d{2}-\d{2}$/.test(cur)) dates.add(cur); cur = icsAddDays(cur, 1); }
   }
-  l.availability = l.availability || { blocked: [], priceOverridesUSD: {} };
-  const before = new Set(l.availability.blocked || []);
+  return dates;
+}
+// Merge busy dates into a listing's blocked calendar (dedup, cap 730). Returns
+// { added, totalBlocked }.
+function mergeBlockedDates(listing, dates) {
+  listing.availability = listing.availability || { blocked: [], priceOverridesUSD: {} };
+  const before = new Set(listing.availability.blocked || []);
   const merged = [...new Set([...before, ...dates])].sort().slice(0, 730);
   const added = merged.filter((d) => !before.has(d)).length;
-  l.availability.blocked = merged;
+  listing.availability.blocked = merged;
+  return { added, totalBlocked: merged.length };
+}
+export function importHostCalendarText(listingId, ownerId, icsText) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return { ok: false, error: 'not-found' };
+  if (l.hostId !== ownerId) return { ok: false, error: 'forbidden', message: 'Only the owner can import a calendar.' };
+  const text = String(icsText || '');
+  if (text.length > 2_000_000) return { ok: false, error: 'too-large', message: 'Calendar file is too large.' };
+  const { added, totalBlocked } = mergeBlockedDates(l, parseIcsDates(text));
   recordAudit({ actor: ownerId, role: 'host', action: 'host.calendar.imported', entity: 'hostListing', entityId: l.id, summary: `+${added} blocked dates from iCal` });
-  return { ok: true, added, totalBlocked: merged.length };
+  return { ok: true, added, totalBlocked };
+}
+
+// ---- Live iCal URL subscription (two-way sync) ------------------------------
+// The host pastes the iCal URL their other platform publishes (Airbnb/Booking/
+// Google). 3JN fetches it — ALWAYS through the SSRF-safe fetcher — and blocks
+// the busy dates it advertises. Combined with the export feed (others subscribe
+// to us), availability stays in sync both directions. The sync runs on subscribe,
+// on demand, and periodically via the cron endpoint.
+export function listingIcalStatus(listingId, ownerId) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l || l.hostId !== ownerId) return { ok: false, error: 'not-found' };
+  return { ok: true, icalUrl: l.icalUrl || null, icalSync: l.icalSync || null };
+}
+export function setListingIcalUrl(listingId, ownerId, url) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return { ok: false, error: 'not-found' };
+  if (l.hostId !== ownerId) return { ok: false, error: 'forbidden', message: 'Only the owner can set a calendar subscription.' };
+  if (url == null || url === '') { // unsubscribe
+    l.icalUrl = null; l.icalSync = null;
+    recordAudit({ actor: ownerId, role: 'host', action: 'host.calendar.unsubscribed', entity: 'hostListing', entityId: l.id, summary: l.title });
+    return { ok: true, icalUrl: null };
+  }
+  const u = String(url).trim();
+  if (u.length > 2000 || !/^(https?|webcal):\/\//i.test(u)) return { ok: false, error: 'invalid-url', message: 'Enter a valid https calendar URL.' };
+  l.icalUrl = u;
+  recordAudit({ actor: ownerId, role: 'host', action: 'host.calendar.subscribed', entity: 'hostListing', entityId: l.id, summary: u.slice(0, 80) });
+  return { ok: true, icalUrl: u };
+}
+// Fetch + apply the subscribed calendar. `fetcher` is injected for testability
+// (defaults to the SSRF-safe fetcher). Never throws; records status on the listing.
+export async function syncListingIcal(listingId, ownerId, { fetcher = safeFetchText } = {}) {
+  const l = db.hostListings.find((x) => x.id === listingId);
+  if (!l) return { ok: false, error: 'not-found' };
+  if (ownerId && l.hostId !== ownerId) return { ok: false, error: 'forbidden' };
+  if (!l.icalUrl) return { ok: false, error: 'no-subscription', message: 'No calendar subscription set for this listing.' };
+  const r = await fetcher(l.icalUrl, { maxBytes: 2_000_000, timeoutMs: 8000 });
+  if (!r.ok) {
+    l.icalSync = { at: nowISO(), status: 'error', error: r.error, added: 0 };
+    return { ok: false, error: r.error, message: r.message || 'Calendar sync failed.' };
+  }
+  const { added, totalBlocked } = mergeBlockedDates(l, parseIcsDates(r.text));
+  l.icalSync = { at: nowISO(), status: 'ok', added, totalBlocked };
+  recordAudit({ actor: ownerId || 'system', role: 'host', action: 'host.calendar.synced', entity: 'hostListing', entityId: l.id, summary: `+${added} dates from ${String(l.icalUrl).slice(0, 60)}` });
+  return { ok: true, added, totalBlocked };
+}
+// Periodic refresh (cron) — sync every subscribed listing whose last sync is
+// older than `staleHours`. Best-effort, serial to stay gentle on the network.
+export async function refreshDueIcalSubscriptions({ staleHours = 6, fetcher = safeFetchText, limit = 50 } = {}) {
+  const now = Date.now();
+  const due = db.hostListings.filter((l) => l.icalUrl && (!l.icalSync?.at || now - Date.parse(l.icalSync.at) > staleHours * 3600 * 1000)).slice(0, limit);
+  let synced = 0, failed = 0, totalAdded = 0;
+  for (const l of due) {
+    const r = await syncListingIcal(l.id, null, { fetcher }).catch(() => ({ ok: false }));
+    if (r.ok) { synced += 1; totalAdded += r.added || 0; } else failed += 1;
+  }
+  return { ok: true, checked: due.length, synced, failed, totalAdded };
+}
+
+// ---- Map / radius search ----------------------------------------------------
+// A listing's coordinates: the host's precise pin when set, else the city
+// centroid (cities.js). Returns { lat, lng, source } or null when neither resolves.
+export function listingGeo(listing) {
+  if (!listing) return null;
+  if (listing.lat != null && listing.lng != null) return { lat: listing.lat, lng: listing.lng, source: 'pin' };
+  const c = cityCentroid(listing.city);
+  return c ? { lat: c[0], lng: c[1], source: 'city' } : null;
+}
+// Live, verified stays near a point (or a city), with distance. When a center is
+// given, filters to within radiusKm and sorts nearest-first; otherwise returns
+// all live stays for the city with coordinates for the map.
+export function hostListingsNear({ lat = null, lng = null, city = null, radiusKm = 25 } = {}) {
+  let center = (validLat(lat) != null && validLng(lng) != null) ? [Number(lat), Number(lng)] : null;
+  if (!center && city) { const c = cityCentroid(city); if (c) center = c; }
+  const needle = String(city || '').toLowerCase();
+  const live = db.hostListings.filter((l) => l.status === 'live' && l.verified && (l.kind || 'stay') === 'stay'
+    && (!needle || l.city.toLowerCase().includes(needle) || needle.includes(l.city.toLowerCase())));
+  const rows = live.map((l) => {
+    const g = listingGeo(l);
+    const distanceKm = (center && g) ? Math.round(haversineKm(center, [g.lat, g.lng]) * 10) / 10 : null;
+    return {
+      id: l.id, title: l.title, city: l.city, propertyType: l.propertyType, nightlyUSD: l.nightlyUSD,
+      sleeps: l.sleeps, photo: (l.photos || [])[0] || null, reliabilityScore: l.reliabilityScore,
+      avgStars: l.avgStars || 0, reviewCount: l.reviewCount || 0, guestRating: l.guestRating,
+      superhost: !!l.superhost, instantBook: l.instantBook !== false,
+      lat: g ? g.lat : null, lng: g ? g.lng : null, geoSource: g ? g.source : null, distanceKm,
+      mapUrl: g ? `https://www.google.com/maps/search/?api=1&query=${g.lat},${g.lng}` : null,
+    };
+  }).filter((r) => r.lat != null);
+  const within = center ? rows.filter((r) => r.distanceKm != null && r.distanceKm <= Math.max(1, Number(radiusKm) || 25)) : rows;
+  within.sort((a, b) => (a.distanceKm ?? 1e9) - (b.distanceKm ?? 1e9) || a.nightlyUSD - b.nightlyUSD);
+  return { ok: true, center: center ? { lat: center[0], lng: center[1] } : null, radiusKm: Number(radiusKm) || 25, count: within.length, listings: within };
 }
 
 // Post-booking flight data — everything the traveller and support need after
