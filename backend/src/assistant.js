@@ -35,7 +35,7 @@ export const KNOWLEDGE = {
   priceGuard: 'Your booked price is locked — it is fixed in your booking terms and protected from fare increases and currency movement until you travel. You pay monthly at the price you locked on day one (a small, transparent pay-monthly fee applies, shown up front).',
   rewards: 'Every trip earns Travel ACUs. Refer & Earn pays 250 ACUs per referred paid booking; 20 paid referrals unlock 0.25% lifetime revenue share. Influencers earn up to 1% (Ambassador tier). Cap £20,000 per referred customer.',
   acu: 'ACUs (AI Credit Units) are the platform credit — earned via travel/referrals/reviews and spent on flights, hotels, transfers, insurance, eSIM, visa, and premium AI planning.',
-  membership: 'Travel+ (£4.99), Travel+ Family (£12.99), Travel+ Elite (£49.99) and Travel+ Business (£99) — bigger automatic discounts and benefits; 10% of the fee funds ACUs.',
+  membership: 'Membership is free — join Travel+ or Travel+ Family at no cost. Perks: a flat £4.99 flight fee (no % markup), package discounts and Travel Credit back on every trip. No subscription, cancel anytime.',
   support: 'The 3JN Assistant resolves most requests instantly and escalates to a human specialist for refunds/disputes, complaints, safety issues, or anything needing manual authorisation.',
 };
 

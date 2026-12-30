@@ -187,14 +187,14 @@ article :is(h2,h3){margin-top:1.4em}
 <a href="/destinations">Destinations</a>
 <a href="/blog">Guides</a>
 <a href="/visaos">Visa check</a>
-<a href="/membership">Pay monthly</a>
+<a href="/membership">Free membership</a>
 </nav>
 </header>
 <main>
 ${bodyHtml}
 </main>
 <footer>
-<p><strong>${esc(BRAND)}</strong> — AI builds your whole trip in one booking: flights, hotels, visa, transfers &amp; eSIM, with pay-monthly instalments.</p>
+<p><strong>${esc(BRAND)}</strong> — AI builds your whole trip in one booking: flights, hotels, visa, transfers &amp; eSIM. Free membership, one honest 10% service charge (flights capped at £20), pay-monthly instalments. List your own place free and keep 100%.</p>
 <p class="links">
 <a href="/">AI trip planner</a>
 <a href="/destinations">All destinations</a>
@@ -280,7 +280,7 @@ function referralBlock() {
 const org = (base) => ({
   '@context': 'https://schema.org', '@type': 'Organization', name: BRAND, url: base + '/',
   logo: base + '/logo.png',
-  sameAs: [], description: 'AI travel platform: book flights, hotels, visa help, eSIM and transfers in one trip, with pay-monthly instalments.',
+  sameAs: [], description: 'AI travel platform: book flights, hotels, visa help, eSIM and transfers in one trip. Free membership, one honest 10% service charge (flights capped at £20), pay-monthly instalments, and a free community-host marketplace where hosts keep 100%.',
 });
 
 // ---- Page renderers -------------------------------------------------------
@@ -290,21 +290,23 @@ export function renderHome(base) {
   const cards = featured.map((d) => `<a href="/destinations/${slugifyCity(d.city)}">${esc(d.city)}</a>`).join(' · ');
   const body = `
 <h1>Stop searching. Start saving.</h1>
-<p class="lede">Describe your trip in one sentence. 3JN's AI plans and books your whole trip — flights, hotels, visa, transfers and eSIM — in one place, and lets you pay monthly.</p>
+<p class="lede">Describe your trip in one sentence. 3JN's AI plans and books your whole trip — flights, hotels, visa, transfers and eSIM — in one place, with free membership and pay-monthly instalments.</p>
 <a class="cta" href="/?open=planner">Plan my trip →</a>
 <h2>What 3JN does</h2>
 <ul>
 <li><strong>Real, bookable flights &amp; hotels</strong> from verified suppliers, compared in seconds.</li>
-<li><strong>Pay monthly</strong> — spread the cost over weeks or months, with the AI tracking the fare and buying the moment it drops.</li>
+<li><strong>One honest fee</strong> — a flat 10% service charge on every booking (flights capped at £20, members pay a flat £4.99), shown openly. No subscription, no bait fares.</li>
+<li><strong>Free membership</strong> — join Travel+ at no cost for no-markup flights, package discounts and Travel Credit back.</li>
+<li><strong>Pay monthly</strong> — spread the cost over weeks or months, price locked, with the AI tracking the fare and buying the moment it drops.</li>
 <li><strong>AI VisaOS</strong> — an instant read on your visa approval odds before you book anything.</li>
-<li><strong>One trip, fully managed</strong> — flights, hotel, transfers, eSIM and visa in a single plan.</li>
+<li><strong>Community stays, free to host</strong> — verified hosts list for free and keep 100%; guests pay a flat 10%, with Superhost ranking, instant-book and map search.</li>
 </ul>
 <h2>Popular destinations</h2>
 <p class="links">${cards}</p>
 <p><a href="/destinations">Browse all destinations →</a> · <a href="/blog">Read the travel guides →</a></p>`;
   return shell({
     title: `${BRAND} — cheap flights & hotels, pay monthly, AI visa check`,
-    description: 'Describe your trip once — 3JN\'s AI books your flights, hotels, visa, transfers and eSIM in one trip, with pay-monthly instalments and an instant visa eligibility check.',
+    description: 'Describe your trip once — 3JN\'s AI books your flights, hotels, visa, transfers and eSIM in one trip. Free membership, one honest 10% fee (flights capped at £20), pay-monthly instalments and an instant visa check. Host your place free and keep 100%.',
     canonical: base + '/', base, ogType: 'website', jsonLd: [org(base), {
       '@context': 'https://schema.org', '@type': 'WebSite', name: BRAND, url: base + '/',
       potentialAction: { '@type': 'SearchAction', target: base + '/?q={search_term_string}', 'query-input': 'required name=search_term_string' },

@@ -593,19 +593,19 @@ ${featureFooter('diaspora-homecoming', '/planner', 'Plan my journey home →')}`
   },
   {
     key: 'membership', slug: '3jn-membership-member-fares-lower-fees', linkText: '3JN membership',
-    title: '3JN Membership: Member Fares, Lower Fees & Priority Help',
-    meta: '3JN membership unlocks member pricing, lower service fees, priority concierge and early access to deals — all on a simple pay-monthly plan.',
-    excerpt: 'Travel often? Membership unlocks lower fees, member pricing (including on visa reservations), priority help and early deal access.',
+    title: '3JN Membership Is Free: Member Fares, Lower Fees & Priority Help',
+    meta: '3JN membership is free — no subscription. Join Travel+ to unlock member pricing, a flat £4.99 flight fee, package discounts, Travel Credit back, priority concierge and early deal access.',
+    excerpt: 'Membership is now free. Join to unlock lower flight fees, package discounts, member pricing (including on visa reservations), priority help and early deal access.',
     tags: ['membership', 'member-fares', 'loyalty', 'feature'],
-    cta: { href: '/membership', label: 'See membership →' },
-    body: (k) => `<p>If you travel more than once a year — or you're planning several trips home — 3JN membership pays for itself. It lowers the fees on every booking and unlocks member-only pricing, so the people who use 3JN most pay the least.</p>
-<h3>Lower fees and member pricing</h3><p>Members pay a reduced service fee across <a href="/blog/plan-a-trip-from-one-sentence-with-ai">planned trips</a> and get member pricing on extras — for example a meaningful discount on a <a href="/blog/flight-and-hotel-reservation-for-a-visa">visa reservation</a>. Combined with <a href="/blog/pay-monthly-flights-and-holidays-uk">pay-monthly</a>, the cost of travel drops twice: lower fees, spread over time.</p>
+    cta: { href: '/membership', label: 'Join free →' },
+    body: (k) => `<p>We removed the subscription — 3JN membership is now <strong>free</strong>. Joining Travel+ costs nothing and still lowers the fees on every booking and unlocks member-only pricing, so there's no reason not to.</p>
+<h3>Lower fees and member pricing</h3><p>Members pay a flat <strong>£4.99</strong> flight fee instead of the standard 10% (capped at £20), and get member pricing on extras across <a href="/blog/plan-a-trip-from-one-sentence-with-ai">planned trips</a> — for example a meaningful discount on a <a href="/blog/flight-and-hotel-reservation-for-a-visa">visa reservation</a>. Combined with <a href="/blog/pay-monthly-flights-and-holidays-uk">pay-monthly</a>, the cost of travel drops twice: lower fees, spread over time.</p>
 <h3>Priority help and early access</h3><p>Membership comes with priority concierge support and earlier access to <a href="/deals">ready-to-book deals</a> — useful when a great diaspora fare appears and seats go fast. Pair it with a <a href="/blog/flight-price-alerts-diaspora-fare-radar">price alert</a> so you never miss one.</p>
-<h3>Simple, pay-monthly</h3><p>Membership itself is a simple monthly plan with no long lock-in — see the current tiers and what each includes.</p>
-${featureFooter('membership', '/membership', 'See membership →')}`,
+<h3>Free to join</h3><p>No subscription, no card required, no lock-in — just join and the perks apply on your next booking.</p>
+${featureFooter('membership', '/membership', 'Join free →')}`,
     faq: [
-      { q: 'What do I get with 3JN membership?', a: 'Lower service fees on bookings, member pricing on extras (such as a discount on visa reservations), priority concierge support and early access to deals — on a simple monthly plan.' },
-      { q: 'Is membership worth it if I only travel sometimes?', a: 'If you take even a couple of trips a year, the reduced fees and member pricing typically outweigh the membership cost — and there is no long lock-in.' },
+      { q: 'What do I get with 3JN membership?', a: 'A flat £4.99 flight fee (vs the standard 10%, capped at £20), member pricing on extras (such as a discount on visa reservations), Travel Credit back, priority concierge support and early access to deals — all free, no subscription.' },
+      { q: 'How much does 3JN membership cost?', a: 'Nothing — membership is free. There is no monthly or annual fee and no card required; the perks apply the moment you join.' },
     ],
   },
   {
